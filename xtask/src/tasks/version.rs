@@ -356,7 +356,26 @@ fn environment() -> Result<minijinja::Environment<'static>> {
     Ok(env)
 }
 
-fn context(current: &Version, releases: &[Release]) -> minijinja::Value {
+/// SHA-256 sums the Arch recipes pin. The checked-in files are rendered before the tag exists,
+/// so they say `SKIP`; `cargo xtask aur` renders them with the published release's hashes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchSums {
+    /// The tag archive (`passkey-tpm` builds from source).
+    pub source: String,
+    /// The release's `.pkg.tar.zst` (`passkey-tpm-bin`).
+    pub bin: String,
+}
+
+impl Default for ArchSums {
+    fn default() -> Self {
+        Self {
+            source: "SKIP".into(),
+            bin: "SKIP".into(),
+        }
+    }
+}
+
+fn context(current: &Version, releases: &[Release], sums: &ArchSums) -> minijinja::Value {
     let history: Vec<BTreeMap<&str, String>> = releases
         .iter()
         .map(|r| {
@@ -378,6 +397,8 @@ fn context(current: &Version, releases: &[Release]) -> minijinja::Value {
         pkgver => current.pkgver(),
         prerelease => current.pre.is_some(),
         releases => minijinja::Value::from(history),
+        source_sha256 => sums.source.clone(),
+        bin_sha256 => sums.bin.clone(),
     }
 }
 
@@ -426,6 +447,10 @@ fn templates(root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
 
 /// Rendered contents of every generated file, after checking the two sources agree.
 fn rendered(root: &Path) -> Result<Vec<(PathBuf, String)>> {
+    rendered_with(root, &ArchSums::default())
+}
+
+fn rendered_with(root: &Path, sums: &ArchSums) -> Result<Vec<(PathBuf, String)>> {
     let current = Version::parse(&current_version(root)?)?;
     let history = releases(&read(&root.join(RELEASES))?)?;
     match history.first() {
@@ -441,11 +466,35 @@ fn rendered(root: &Path) -> Result<Vec<(PathBuf, String)>> {
         None => return Err(Error::Msg(format!("{RELEASES}: no releases"))),
     }
     let env = environment()?;
-    let ctx = context(&current, &history);
+    let ctx = context(&current, &history, sums);
     templates(root)?
         .into_iter()
         .map(|(template, output)| Ok((output, render(&env, &template, &ctx)?)))
         .collect()
+}
+
+/// The generated files under `packaging/<dir>/` for each of `dirs`, rendered with `sums`:
+/// (directory, file name, contents).
+pub fn arch_recipes(
+    root: &Path,
+    dirs: &[&str],
+    sums: &ArchSums,
+) -> Result<Vec<(String, String, String)>> {
+    let packaging = root.join("packaging");
+    let mut out = Vec::new();
+    for (path, text) in rendered_with(root, sums)? {
+        let Ok(relative) = path.strip_prefix(&packaging) else {
+            continue;
+        };
+        let (Some(dir), Some(file)) = (relative.parent(), relative.file_name()) else {
+            continue;
+        };
+        let dir = dir.to_string_lossy().into_owned();
+        if dirs.contains(&dir.as_str()) {
+            out.push((dir, file.to_string_lossy().into_owned(), text));
+        }
+    }
+    Ok(out)
 }
 
 fn display(root: &Path, path: &Path) -> String {
@@ -535,7 +584,7 @@ fn bump(root: &Path, new: &str, summary: &str, date: Option<String>) -> Result {
 
     let notes = root.join(format!(".github/release-notes/v{}.md", version.upstream()));
     if !notes.exists() {
-        let ctx = context(&version, &releases(&releases_text)?);
+        let ctx = context(&version, &releases(&releases_text)?, &ArchSums::default());
         let text = render(&environment()?, &root.join(RELEASE_NOTES_TEMPLATE), &ctx)?;
         write(&notes, &text)?;
         println!("wrote {} (fill in the TODOs)", display(root, &notes));

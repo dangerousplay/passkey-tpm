@@ -16,6 +16,6 @@ pkgbase = passkey-tpm
 	depends = glibc
 	optdepends = libfido2: fido2-token diagnostics
 	source = passkey-tpm-{{ version }}.tar.gz::https://github.com/dangerousplay/passkey-tpm/archive/refs/tags/v{{ version }}.tar.gz
-	sha256sums = SKIP
+	sha256sums = {{ source_sha256 }}
 
 pkgname = passkey-tpm
