@@ -1,0 +1,148 @@
+name: apt-repo
+
+# Signed apt repository at https://dangerousplay.github.io/passkey-tpm/apt/ (suite `stable`,
+# component `main`, amd64), rebuilt when a final (non pre-release) GitHub release is
+# published:
+#
+# 1. download the release .deb and verify its Sigstore bundle (release workflow, this tag);
+# 2. build the repository with reprepro and sign Release/InRelease with the repository key;
+# 3. force-push the tree as one commit to the `apt-repo` branch;
+# 4. run the docs workflow, which deploys the MkDocs site with that branch under /apt/.
+#
+# GitHub Pages serves one artifact per site, so the docs workflow owns the deployment and the
+# apt tree lives in a branch: a docs deploy can't drop the repository, and a release can't
+# drop the docs. reprepro keeps one version per package and suite, so each run rebuilds the
+# repository from the latest .deb and the branch never grows a history of binaries.
+#
+# Needs the repository secrets APT_GPG_PRIVATE_KEY (ASCII-armored secret signing subkey;
+# the primary key stays offline) and APT_GPG_PASSPHRASE: packaging/README.md, "Repositories".
+# Without the key the publish job is skipped and the run stays green.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apt-repo
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  enabled:
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - id: check
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          PRERELEASE: ${{ github.event.release.prerelease || false }}
+        run: |
+          if [[ -z "$APT_GPG_PRIVATE_KEY" ]]; then
+            echo "::notice::APT_GPG_PRIVATE_KEY is not set: not publishing $TAG to the apt repository"
+            echo publish=false >> "$GITHUB_OUTPUT"
+          elif [[ "$PRERELEASE" == true || "$TAG" == *-* ]]; then
+            echo "::notice::$TAG is a pre-release: the apt repository only gets final releases"
+            echo publish=false >> "$GITHUB_OUTPUT"
+          else
+            echo publish=true >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: enabled
+    if: needs.enabled.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # push the apt-repo branch
+      actions: write # run the docs workflow, which deploys GitHub Pages
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3
+      - name: Install reprepro
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends reprepro
+      - name: Download and verify the .deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release" && cd "$RUNNER_TEMP/release"
+          version="${TAG#v}"
+          deb="passkey-tpm_${version}_amd64.deb"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$deb" -p "$deb.sigstore.json"
+          cosign verify-blob --bundle "$deb.sigstore.json" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$deb"
+          echo "DEB=$RUNNER_TEMP/release/$deb" >> "$GITHUB_ENV"
+      - name: Import the signing key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          install -d -m 700 "$GNUPGHOME"
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          # The secret signing subkey (the primary key's secret part stays offline: `sec#`).
+          keys="$(gpg --batch --with-colons --list-secret-keys)"
+          primary="$(awk -F: '$1 == "fpr" { print $10; exit }' <<< "$keys")"
+          fpr="$(awk -F: '$1 == "ssb" { s = ($12 ~ /s/ && $15 != "#") } s && $1 == "fpr" { print $10; exit }' <<< "$keys")"
+          [[ -n "$fpr" && -n "$primary" ]] || { echo "::error::no secret signing subkey in APT_GPG_PRIVATE_KEY"; exit 1; }
+          echo "SIGNING_KEY=$fpr" >> "$GITHUB_ENV"
+          echo "PRIMARY_KEY=$primary" >> "$GITHUB_ENV"
+      - name: Build the repository
+        run: |
+          repo="$RUNNER_TEMP/apt"
+          mkdir -p "$repo/conf"
+          cat > "$repo/conf/distributions" <<EOF
+          Origin: passkey-tpm
+          Label: passkey-tpm
+          Suite: stable
+          Codename: stable
+          Architectures: amd64
+          Components: main
+          Description: passkey-tpm releases (https://github.com/$GITHUB_REPOSITORY)
+          EOF
+          reprepro --basedir "$repo" --outdir "$repo/public" includedeb stable "$DEB"
+          echo "REPO=$repo/public" >> "$GITHUB_ENV"
+      - name: Sign the repository
+        env:
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          dists="$REPO/dists/stable"
+          sign() {
+            printf '%s' "$APT_GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+              --passphrase-fd 0 --local-user "$SIGNING_KEY!" --digest-algo SHA512 "$@"
+          }
+          sign --clearsign --output "$dists/InRelease" "$dists/Release"
+          sign --armor --detach-sign --output "$dists/Release.gpg" "$dists/Release"
+          gpg --batch --export "$PRIMARY_KEY" > "$REPO/passkey-tpm.gpg"
+          gpg --batch --armor --export "$PRIMARY_KEY" > "$REPO/passkey-tpm.asc"
+          gpg --batch --no-default-keyring --keyring "$RUNNER_TEMP/check.gpg" --import "$REPO/passkey-tpm.gpg"
+          gpgv --keyring "$RUNNER_TEMP/check.gpg" "$dists/InRelease"
+          gpgv --keyring "$RUNNER_TEMP/check.gpg" "$dists/Release.gpg" "$dists/Release"
+      - name: Push the apt-repo branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$REPO"
+          touch .nojekyll
+          git init -q -b apt-repo
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "apt repository for $TAG"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            push --force "https://github.com/$GITHUB_REPOSITORY.git" apt-repo:apt-repo
+      - name: Deploy GitHub Pages (docs + apt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH"
