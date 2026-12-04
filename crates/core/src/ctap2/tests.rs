@@ -9,13 +9,18 @@ use super::{Authenticator, Command, Step, UserInfo, UvOutcome};
 use crate::evidence::UvEvidence;
 use crate::gates::GateKind;
 use crate::pin_protocol::{parse_platform_key, KeyAgreement, Protocol, SharedSecret};
-use crate::tpm_iface::{CredBlobs, CredProtect, ResidentEntry, RpIdHash, TpmError, TpmOps, Uid};
+use crate::tpm_iface::{
+    CredBlobs, CredProtect, ResidentEntry, ResidentKey, RpIdHash, TpmError, TpmOps, Uid,
+};
 
-/// In-memory backend. Credential IDs are `uid ‖ rpIdHash ‖ counter ‖ hmac flag` and open
-/// only for that pair; hmac-secret is SHA-256(private ‖ salt).
+/// In-memory backend. Credential IDs are `uid ‖ rpIdHash ‖ counter ‖ hmac flag` (41 bytes)
+/// or, for discoverable credentials, the handle `uid ‖ rpIdHash ‖ 0xff ‖ n` (38 bytes) whose
+/// blobs are in the resident entry; both open only for that pair. hmac-secret is
+/// SHA-256(private ‖ salt).
 #[derive(Debug, Default)]
 struct MockTpm {
     created: u32,
+    handles: u8,
     signed: Vec<(Uid, GateKind, [u8; 32])>,
     pins: HashMap<u32, [u8; 16]>,
     retries: HashMap<u32, u8>,
@@ -58,13 +63,33 @@ impl TpmOps for MockTpm {
         id.push(u8::from(blobs.hmac.is_some()));
         Ok(id)
     }
+    fn handle_credential_id(&mut self, uid: Uid, rp: &RpIdHash) -> Result<Vec<u8>, TpmError> {
+        self.handles = self.handles.wrapping_add(1);
+        let mut id = uid.0.to_be_bytes().to_vec();
+        id.extend_from_slice(&rp.0);
+        id.extend_from_slice(&[0xff, self.handles]);
+        Ok(id)
+    }
     fn open_credential_id(
         &mut self,
         uid: Uid,
         rp: &RpIdHash,
         id: &[u8],
     ) -> Result<Option<CredBlobs>, TpmError> {
-        if id.len() == 41
+        if id.len() == 38
+            && id[..4] == uid.0.to_be_bytes()
+            && id[4..36] == rp.0
+            && id[36] == 0xff
+            && !self.resets.contains(&uid.0)
+        {
+            let stored = self.resident.get(&uid.0).and_then(|entries| {
+                entries.iter().find_map(|e| match &e.key {
+                    ResidentKey::Stored(blobs) if e.credential_id == id => Some(blobs.clone()),
+                    _ => None,
+                })
+            });
+            Ok(stored)
+        } else if id.len() == 41
             && id[..4] == uid.0.to_be_bytes()
             && id[4..36] == rp.0
             && !self.resets.contains(&uid.0)
@@ -1258,6 +1283,42 @@ fn same_user_and_rp_replaces_the_discoverable_credential() {
     let entries = &a.tpm_mut().resident[&ALICE.0];
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].credential_id, second);
+}
+
+#[test]
+fn discoverable_credentials_get_handle_ids_and_still_sign() {
+    let mut a = auth();
+    let rk = (int(7), Value::Map(vec![(text("rk"), Value::Bool(true))]));
+    let id = register(&mut a, vec![rk]);
+    // Mock handle IDs are 38 bytes; blobs-form IDs 41.
+    assert_eq!(id.len(), 38);
+    let entry = &a.tpm_mut().resident[&ALICE.0][0];
+    assert!(matches!(entry.key, ResidentKey::Stored(_)));
+    assert_eq!(register(&mut a, vec![]).len(), 41);
+
+    // Found both through the allowList and without one (userHandle returned).
+    for allow in [Some(vec![descriptor(&id)]), None] {
+        let step = prep(
+            &mut a,
+            ALICE,
+            &req(Command::GetAssertion, ga_params(allow, vec![])),
+        );
+        let resp = body(&touch(&mut a, ALICE, step));
+        let returned = get(&resp, 1)
+            .and_then(|d| get_text(d, "id"))
+            .and_then(Value::as_bytes);
+        assert_eq!(returned, Some(id.as_slice()));
+    }
+    // Another user's store doesn't resolve the handle.
+    let step = prep(
+        &mut a,
+        BOB,
+        &req(
+            Command::GetAssertion,
+            ga_params(Some(vec![descriptor(&id)]), vec![]),
+        ),
+    );
+    assert_eq!(touch(&mut a, BOB, step), vec![status::NO_CREDENTIALS]);
 }
 
 #[test]
