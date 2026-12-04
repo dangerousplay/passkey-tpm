@@ -5,9 +5,10 @@ your fingerprint, or with a PIN on machines without a reader. passkey-tpm appear
 and other apps as a security key built into the computer: no USB key to carry, and the private
 keys never leave the TPM.
 
-!!! warning "Beta"
-    It works end to end on test machines, but it hasn't had a security review and the on-disk
-    format may still change. Keep a second way into important accounts.
+!!! note "Status"
+    0.1 is the first stable release. It works end to end and is checked by formal proofs,
+    fuzzing and TPM tests on every change, but it hasn't had an external security review yet.
+    Keep a second way into important accounts.
 
 [![passkey-tpm architecture](diagrams/D01-passkey-tpm-architecture.svg)](diagrams/D01-passkey-tpm-architecture.svg)
 

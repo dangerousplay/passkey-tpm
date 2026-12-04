@@ -12,7 +12,12 @@ reports within 72 hours and to publish a fix and advisory within 90 days.
 
 ## Supported versions
 
-passkey-tpm is pre-alpha. Only the `main` branch receives security fixes until the first release.
+| Version | Security fixes |
+|---|---|
+| 0.1.x | Yes |
+| 0.1.0-beta.* and earlier | No: upgrade to the latest 0.1.x |
+
+Fixes land on `main` first and ship in the next 0.1.x release.
 
 ## Scope
 
