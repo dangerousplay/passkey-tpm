@@ -64,7 +64,11 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=0
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo aa-teardown || true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore and save are split so the key is hashed once, before the build: the mkosi
+      # build leaves files the runner user cannot read, and re-evaluating hashFiles() in a
+      # post-job step then fails the job.
+      - id: vm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/vm/cache
@@ -73,3 +77,11 @@ jobs:
           key: vm-${{ runner.os }}-${{ hashFiles('tests/vm/**', 'tools/*.toml', 'Cargo.lock') }}
           restore-keys: vm-${{ runner.os }}-
       - run: cargo xtask vm
+      - if: steps.vm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/vm/cache
+            target/vm/build
+            target/tools
+          key: ${{ steps.vm-cache.outputs.cache-primary-key }}
