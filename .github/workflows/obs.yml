@@ -1,0 +1,63 @@
+name: obs
+
+# Rebuilds the openSUSE package on the Open Build Service when a final (non pre-release)
+# GitHub release is published: reruns the source services of home:dangerousplay/passkey-tpm
+# (packaging/obs/_service: checkout of the newest v* tag, cargo_vendor), after which OBS
+# rebuilds and publishes the repository
+# https://download.opensuse.org/repositories/home:dangerousplay/openSUSE_Tumbleweed/.
+#
+# Needs the repository secret OBS_TOKEN, a runservice token for that package
+# (`osc token --create --operation runservice home:dangerousplay passkey-tpm`:
+# packaging/README.md, "Repositories"). Without it the trigger job is skipped and the run
+# stays green.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obs
+  cancel-in-progress: false
+
+env:
+  OBS_API: https://api.opensuse.org
+  OBS_PROJECT: home:dangerousplay
+  OBS_PACKAGE: passkey-tpm
+
+jobs:
+  enabled:
+    runs-on: ubuntu-24.04
+    outputs:
+      trigger: ${{ steps.check.outputs.trigger }}
+    steps:
+      - id: check
+        env:
+          OBS_TOKEN: ${{ secrets.OBS_TOKEN }}
+          PRERELEASE: ${{ github.event.release.prerelease || false }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ -z "$OBS_TOKEN" ]]; then
+            echo "::notice::OBS_TOKEN is not set: not triggering the OBS build"
+            echo trigger=false >> "$GITHUB_OUTPUT"
+          elif [[ "$PRERELEASE" == true || "$TAG" == *-* ]]; then
+            echo "::notice::$TAG is a pre-release: OBS only builds final releases"
+            echo trigger=false >> "$GITHUB_OUTPUT"
+          else
+            echo trigger=true >> "$GITHUB_OUTPUT"
+          fi
+
+  trigger:
+    needs: enabled
+    if: needs.enabled.outputs.trigger == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run the OBS source services
+        env:
+          OBS_TOKEN: ${{ secrets.OBS_TOKEN }}
+        run: |
+          curl -fsS --proto '=https' --retry 3 -X POST \
+            -H "Authorization: Token $OBS_TOKEN" \
+            "$OBS_API/trigger/runservice?project=$OBS_PROJECT&package=$OBS_PACKAGE"
