@@ -160,7 +160,7 @@
 
 ### AD-023: First stable release is 0.1.0, not 1.0.0 (2026-12-04)
 
-**Decision:** The first non-beta release is `0.1.0`. It ships with the shared pid.codes test product ID `1209:F1D0`, documented as a known issue, and without an external security review, stated in the README and release notes. 1.0.0 waits for the external review and HARD-10/HARD-13.
+**Decision:** The first non-beta release is `0.1.0`. It ships with the USB ID `1209:F1D0` inherited from tpm-fido, which pid.codes assigns to another project (Pi Zero Security Key); this is documented as a known issue, our own pid.codes ID is requested and 0.1.x switches to it, and without an external security review, stated in the README and release notes. 1.0.0 waits for the external review and HARD-10/HARD-13.
 **Reason:** `0.1.0` is the natural upgrade target for the `0.1.0~beta.N` packages. 1.0.0 would promise a stable on-disk format and D-Bus API before the review. The stray `0.1.0 "Initial package"` entry in `packaging/releases.toml` (never tagged) was removed so the version can be used.
 **Impact:** 0.1.x gets security fixes (SECURITY.md); betas don't.
 

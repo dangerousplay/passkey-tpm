@@ -46,5 +46,5 @@ gh attestation verify passkey-tpm_{{ version }}_amd64.deb --repo dangerousplay/p
 - Without a fingerprint, presence is a desktop notification: malware running as you that learned your PIN could click or fake it (especially on X11). A trusted on-screen prompt is planned.
 - The tray and the presence notification were tested with automated tests, not yet on every desktop; please report how they behave on yours.
 - The `.deb` uses Ubuntu 24.04 / Debian 13 library names and glibc 2.39 or newer.
-- The virtual security key uses the shared open-source test USB ID `1209:F1D0`; a dedicated product ID from pid.codes is planned. Browsers and libfido2 find it by its FIDO usage page, not by this ID.
+- The virtual security key still uses the USB ID `1209:F1D0`, inherited from tpm-fido, which pid.codes has assigned to another project (Pi Zero Security Key). passkey-tpm has requested its own ID and will switch to it in a 0.1.x update. Browsers and libfido2 find the key by its FIDO usage page, not by this ID, so nothing needs reconfiguring.
 - passkey-tpm hasn't had an external security review yet.
