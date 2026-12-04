@@ -74,9 +74,13 @@ nfpms:
           - systemd
         recommends:
           - fido2-tools
+      # Fedora names: openSUSE users install from the OBS repository (packaging/obs/), whose
+      # build of the same spec gets openSUSE's names (tpm2-0-tss, dbus-1).
       rpm:
         dependencies:
           - tpm2-tss
+          # Built on Ubuntu 24.04: the binaries need its glibc or newer (Fedora 40+).
+          - glibc >= 2.39
           - fprintd
           - dbus
           - polkit
