@@ -1,0 +1,37 @@
+<!--
+  Open Build Service source services for home:dangerousplay/passkey-tpm (openSUSE).
+  Upload this file once as the package's _service (packaging/README.md, "Repositories");
+  the obs workflow then reruns it on every final release through
+  https://api.opensuse.org/trigger/runservice (secret OBS_TOKEN).
+
+  It is version-independent: @PARENT_TAG@ checks out the newest v* tag reachable from the
+  default branch, i.e. the release just published (pre-release tags match v* too, so a
+  manual run after a newer beta tag builds that beta). From that checkout:
+  - tar_scm + recompress write passkey-tpm-<version>.tar.gz (Source0) and extract the spec
+    (one spec for Fedora and openSUSE, rendered by `cargo xtask version`, so it already
+    carries the tag's Version; no set_version);
+  - cargo_vendor (obs-service-cargo) vendors the crates from that tarball's Cargo.lock
+    without updating it into vendor.tar.zst (Source1).
+-->
+<services>
+  <service name="tar_scm">
+    <param name="scm">git</param>
+    <param name="url">https://github.com/dangerousplay/passkey-tpm.git</param>
+    <param name="revision">@PARENT_TAG@</param>
+    <param name="match-tag">v*</param>
+    <param name="versionformat">@PARENT_TAG@</param>
+    <param name="versionrewrite-pattern">v(.*)</param>
+    <param name="versionrewrite-replacement">\1</param>
+    <param name="filename">passkey-tpm</param>
+    <param name="extract">packaging/fedora/passkey-tpm.spec</param>
+  </service>
+  <service name="recompress">
+    <param name="file">*.tar</param>
+    <param name="compression">gz</param>
+  </service>
+  <service name="cargo_vendor">
+    <param name="src">passkey-tpm-*.tar.gz</param>
+    <param name="compression">zst</param>
+    <param name="update">false</param>
+  </service>
+</services>
