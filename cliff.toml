@@ -67,7 +67,7 @@ commit_parsers = [
   { message = "^feat", group = "<!-- 0 -->Features" },
   { message = "^fix", group = "<!-- 1 -->Bug fixes" },
   { message = "^perf", group = "<!-- 2 -->Performance" },
-  { message = "^sec|security", group = "<!-- 3 -->Security" },
+  { message = "^security", group = "<!-- 3 -->Security" },
   { message = "^refactor", group = "<!-- 4 -->Refactoring" },
   { message = "^doc", group = "<!-- 5 -->Documentation" },
   { message = "^test", group = "<!-- 6 -->Testing" },
