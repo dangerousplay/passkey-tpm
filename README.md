@@ -1,12 +1,12 @@
 # passkey-tpm
 
 Passkeys (FIDO2/WebAuthn) for Linux, stored in your computer's TPM 2.0 chip and unlocked with
-your fingerprint. passkey-tpm appears to browsers and other apps as a security key built into
+your fingerprint, or with a PIN on machines without a reader. passkey-tpm appears to browsers and other apps as a security key built into
 the laptop: no USB key to carry, and the private keys never leave the TPM.
 
-> **Status: pre-alpha.** It works end to end on test machines, but it hasn't had a security
-> review and the on-disk format may still change. Don't use it as the only way into an
-> important account yet; keep a backup method (another security key, recovery codes).
+> **Status: 0.1, the first stable release.** It works end to end and is checked by formal
+> proofs, fuzzing and TPM tests on every change, but it hasn't had an external security review
+> yet. Keep a second way into important accounts (another security key, recovery codes).
 
 ## How it works
 

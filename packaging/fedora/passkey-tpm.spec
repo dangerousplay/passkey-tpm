@@ -89,6 +89,3 @@ cargo run --offline -q -p xtask -- dist --no-build --destdir %{buildroot} --pref
 
 * Sun Oct 04 2026 Davi Henrique <dangerousplay715@gmail.com> - 0.1.0~beta.1-1
 - First beta
-
-* Sat Oct 03 2026 Davi Henrique <dangerousplay715@gmail.com> - 0.1.0-1
-- Initial package

@@ -1,7 +1,7 @@
 # State
 
-**Last Updated:** 2026-10-13
-**Current Work:** `v0.1.0-beta.1` published as a public pre-release (signed packages, provenance, git-cliff notes with known issues) from branch `release/v0.1.0`; collecting tester feedback. Next: hardening HARD-07/10/13 (G2–G4 decisions), HARD-16; VM smoke test of the released `.deb`; then the CTAP crates (Discuss C-G1..C-G5).
+**Last Updated:** 2026-12-04
+**Current Work:** Preparing `v0.1.0`, the first stable release (AD-023). Six betas are out; `v0.1.0-beta.6` (2026-12-04) fixed passkey login on relying parties that truncate long credential IDs (#18, short handle IDs for discoverable credentials, Verus-verified lookup). Release blockers from the 2026-12-04 readiness audit: CBOR composite-key duplicate check (nightly fuzz crash, PR #27), vm-e2e nightly never ran on GitHub runners (mkosi sandbox), HARD-16 (verified `PinRetries` now wired in), status wording and release hygiene. Open hardening for after 0.1.0: HARD-10 (`/dev/uhid` least privilege), HARD-13 (reset window), external security review, pid.codes product ID.
 
 ---
 
@@ -157,6 +157,12 @@
 **Reason:** zvariant, zbus_names and zvariant_derive became unmaintained when they were merged into zbus 6 (RUSTSEC-2026-0370/0371/0372). The latest ksni (0.3.7) and notify-rust (4.18.2) still require zbus 5, and their zbus 6 ports are unmerged pull requests.
 **Trade-off:** About 950 lines of D-Bus UI code to maintain (integration-tested against mock servers on a private bus) instead of two dependencies; the menu is flat (no submenus, checkmarks or shortcuts), which is all the tray uses.
 **Impact:** Supersedes AD-021's "built on ksni" and its Unlicense exception. The agent's notifications run on a tokio task with the session bus; presence answers are unchanged (only the Allow button allows).
+
+### AD-023: First stable release is 0.1.0, not 1.0.0 (2026-12-04)
+
+**Decision:** The first non-beta release is `0.1.0`. It ships with the shared pid.codes test product ID `1209:F1D0`, documented as a known issue, and without an external security review, stated in the README and release notes. 1.0.0 waits for the external review and HARD-10/HARD-13.
+**Reason:** `0.1.0` is the natural upgrade target for the `0.1.0~beta.N` packages. 1.0.0 would promise a stable on-disk format and D-Bus API before the review. The stray `0.1.0 "Initial package"` entry in `packaging/releases.toml` (never tagged) was removed so the version can be used.
+**Impact:** 0.1.x gets security fixes (SECURITY.md); betas don't.
 
 ### AD-022: Users without a fingerprint use PIN + presence confirmation (2026-10-13)
 
