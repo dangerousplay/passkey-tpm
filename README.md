@@ -50,11 +50,46 @@ Download the package for your distribution from the
 | Distribution | Command |
 |---|---|
 | Ubuntu 24.04+, Debian 13+ | `sudo apt install ./passkey-tpm_<version>_amd64.deb` |
-| Fedora | `sudo dnf install ./passkey-tpm_<version>_amd64.rpm` |
+| Fedora 40+ | `sudo dnf install ./passkey-tpm_<version>_amd64.rpm` |
 | Arch Linux | `sudo pacman -U ./passkey-tpm_<version>_amd64.pkg.tar.zst` |
 
-Each release also has `checksums.txt` and a source tarball. Distribution repositories
-(Debian/Ubuntu, Fedora COPR, AUR) are planned.
+The `.rpm` is built for Fedora; on openSUSE use the OBS repository below. Each release also
+has `checksums.txt`, Sigstore signatures ([verifying](packaging/README.md#verifying-release-packages))
+and a source tarball.
+
+### From a package repository (available once enabled)
+
+These repositories deliver updates through your package manager. They are being set up
+([packaging/README.md](packaging/README.md#repositories)) and don't exist yet; until they
+do, use the downloads above.
+
+Arch Linux (AUR; `passkey-tpm` builds from source, `passkey-tpm-bin` installs the release
+package):
+
+```sh
+yay -S passkey-tpm       # or: yay -S passkey-tpm-bin
+```
+
+Fedora (COPR):
+
+```sh
+sudo dnf copr enable dangerousplay/passkey-tpm && sudo dnf install passkey-tpm
+```
+
+openSUSE Tumbleweed (OBS):
+
+```sh
+sudo zypper ar -f https://download.opensuse.org/repositories/home:dangerousplay/openSUSE_Tumbleweed/home:dangerousplay.repo && sudo zypper in passkey-tpm
+```
+
+Ubuntu 24.04+, Debian 13+ (apt):
+
+```sh
+sudo curl -fsSLo /usr/share/keyrings/passkey-tpm.gpg https://dangerousplay.github.io/passkey-tpm/apt/passkey-tpm.gpg
+echo 'deb [signed-by=/usr/share/keyrings/passkey-tpm.gpg] https://dangerousplay.github.io/passkey-tpm/apt stable main' \
+  | sudo tee /etc/apt/sources.list.d/passkey-tpm.list
+sudo apt update && sudo apt install passkey-tpm
+```
 
 ## Set up
 
