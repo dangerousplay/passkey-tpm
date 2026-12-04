@@ -1,0 +1,34 @@
+# Packit (https://packit.dev): builds the Fedora RPM in the COPR project
+# dangerousplay/passkey-tpm when a GitHub release is published.
+# Users: sudo dnf copr enable dangerousplay/passkey-tpm && sudo dnf install passkey-tpm
+#
+# One-time setup (packaging/README.md, "Repositories"): install the Packit GitHub App on the
+# repository, create the COPR project, give the `packit` user builder permission
+# (`copr-cli edit-permissions --builder packit dangerousplay/passkey-tpm`) and add
+# github.com/dangerousplay/passkey-tpm to its "Packit allowed forge projects". Until then
+# Packit does nothing and no check fails.
+#
+# The spec is rendered by `cargo xtask version` and already carries the release's Version
+# (with "~" for pre-releases, which Packit's default `v{version}` handling would turn into an
+# invalid "0.1.0-beta.1"), so fix-spec-file only points Source0 at Packit's archive of the
+# tag. Source1 (the vendored crates, `cargo xtask vendor`) is a URL to the release asset,
+# which exists once the release is published.
+specfile_path: packaging/fedora/passkey-tpm.spec
+upstream_package_name: passkey-tpm
+downstream_package_name: passkey-tpm
+upstream_tag_template: v{version}
+update_release: false
+
+actions:
+  fix-spec-file:
+    - bash -c 'sed -i "s|^Source0:\(\s*\)%{url}/archive/.*|Source0:\1${PACKIT_PROJECT_ARCHIVE}|" packaging/fedora/passkey-tpm.spec'
+
+jobs:
+  - job: copr_build
+    trigger: release
+    owner: dangerousplay
+    project: passkey-tpm
+    # openSUSE builds on OBS (packaging/obs/), whose cargo_vendor service writes the
+    # vendor tarball the spec's openSUSE branch expects.
+    targets:
+      - fedora-all
