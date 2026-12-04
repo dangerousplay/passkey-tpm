@@ -1,6 +1,7 @@
 name: release
 
-# Pushing a `v*` tag builds .deb/.rpm/Arch packages and a source tarball with GoReleaser
+# Pushing a `v*` tag builds .deb/.rpm/Arch packages, a dist tarball and the vendored-crates
+# tarball (`cargo xtask vendor`, Source1 of the COPR build) with GoReleaser
 # and publishes a draft GitHub release whose notes come from git-cliff (plus the optional
 # .github/release-notes/<tag>.md). Both tools are
 # pinned and checksum-verified by `cargo xtask` (tools/*.toml), so `cargo xtask release`

@@ -14,6 +14,8 @@ before:
     - cargo xtask dist --no-build --destdir target/pkgroot-arch --libexecdir /usr/lib
     # Plain tarball of the same tree.
     - cargo xtask dist --no-build
+    # Vendored crates for offline distribution builds (Fedora COPR spec Source1).
+    - cargo xtask vendor
     # The CLI comes from the Rust build below (it gives the packages their architecture);
     # drop the trees' copy so nfpm doesn't see the file twice.
     - rm -f target/pkgroot/usr/bin/passkey-tpm target/pkgroot-arch/usr/bin/passkey-tpm
@@ -102,10 +104,11 @@ checksum:
   name_template: checksums.txt
   extra_files:
     - glob: target/dist/passkey-tpm-*.tar.gz
+    - glob: target/dist/passkey-tpm-*-vendor.tar.xz
 
 # Keyless Sigstore signatures: cosign gets a short-lived certificate for the release
 # workflow's GitHub OIDC identity and logs it in Rekor. Each package and the checksum
-# file (which covers the source tarball) get a `.sigstore.json` bundle. Snapshots skip
+# file (which covers the dist and vendor tarballs) get a `.sigstore.json` bundle. Snapshots skip
 # signing (`cargo xtask release` without --publish). Verify with:
 #   cosign verify-blob --bundle FILE.sigstore.json \
 #     --certificate-identity-regexp '^https://github.com/dangerousplay/passkey-tpm/\.github/workflows/release\.yml@refs/tags/v' \
@@ -132,6 +135,7 @@ release:
   prerelease: auto
   extra_files:
     - glob: target/dist/passkey-tpm-*.tar.gz
+    - glob: target/dist/passkey-tpm-*-vendor.tar.xz
 
 # Release notes come from git-cliff (cliff.toml); the release workflow sets them with
 # `gh release edit` after publishing. While the changelog is disabled GoReleaser ignores
