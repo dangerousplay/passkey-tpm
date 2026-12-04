@@ -1,0 +1,29 @@
+/* passkey-tpm figures: trust zones and what crosses them. */
+:root { --trusted: #0F766E; --untrusted: #B45309; --tpm: #1E293B; --ink: #0F172A; --mist: #64748B; }
+
+group.untrusted        { fill: #FFFBEB; stroke: var(--untrusted); stroke-dasharray: 8 6; border-radius: 18px; }
+group.untrusted::label { color: #92400E; }
+group.kernel           { fill: #F8FAFC; stroke: #CBD5E1; border-radius: 18px; }
+group.kernel::label    { color: var(--mist); }
+group.trusted          { fill: #F0FDFA; stroke: var(--trusted); stroke-width: 2; border-radius: 18px; }
+group.trusted::label   { color: #115E59; }
+group.chip             { fill: #E2E8F0; stroke: var(--tpm); stroke-width: 2; border-radius: 18px; }
+group.chip::label      { color: var(--tpm); }
+
+node::title            { color: var(--ink); }
+node::body             { color: #475569; }
+node.verified          { stroke: var(--trusted); stroke-width: 3; }
+node.secret            { stroke: var(--tpm); stroke-width: 3; }
+node.state             { stroke: #0EA5E9; stroke-dasharray: 6 4; }
+
+edge                   { stroke: #94A3B8; }
+edge.ctap              { stroke: #2563EB; stroke-width: 2.5; }
+edge.verify            { stroke: #16A34A; stroke-width: 2.5; stroke-dasharray: 7 4; }
+edge.key-use           { stroke: #0F172A; stroke-width: 3; }
+edge.local             { stroke: #94A3B8; stroke-dasharray: 2 4; }
+edge::label            { color: #334155; }
+
+step                   { fill: #2563EB; stroke: #FFFFFF; }
+legend                 { fill: #FFFFFF; stroke: #CBD5E1; }
+group.bare             { fill-opacity: 0; stroke-width: 0; box-shadow: none; }
+legend                 { placement: right; }
