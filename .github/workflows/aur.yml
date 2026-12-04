@@ -1,0 +1,108 @@
+name: aur
+
+# Publishes `passkey-tpm` (builds from source) and `passkey-tpm-bin` (repackages the release's
+# .pkg.tar.zst) to the AUR when a final (non pre-release) GitHub release is published.
+# `cargo xtask aur` renders packaging/templates/arch*/ for the tag with real sha256sums:
+# the tag archive's hash and the Arch package's, after its Sigstore bundle is verified.
+#
+# Needs the repository secret AUR_SSH_PRIVATE_KEY (an SSH key registered on the AUR account
+# that maintains both packages: packaging/README.md, "Repositories"). Without it the
+# publish job is skipped and the run stays green.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aur
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  enabled:
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - id: check
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          PRERELEASE: ${{ github.event.release.prerelease || false }}
+        run: |
+          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY is not set: not publishing $TAG to the AUR"
+            echo publish=false >> "$GITHUB_OUTPUT"
+          elif [[ "$PRERELEASE" == true || "$TAG" == *-* ]]; then
+            echo "::notice::$TAG is a pre-release: the AUR only gets final releases"
+            echo publish=false >> "$GITHUB_OUTPUT"
+          else
+            echo publish=true >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: enabled
+    if: needs.enabled.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      # A release renders the tag's templates. A manual run renders the chosen branch's, which
+      # must still be at the tag's version (checked below): that publishes a release made
+      # before this workflow existed, e.g. `gh workflow run aur.yml -f tag=v0.1.0`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'release' && env.TAG || github.ref }}
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3
+      - name: Check the tag matches the packaged version
+        run: |
+          version="$(cargo xtask version)"
+          [[ "$TAG" == "v$version" ]] || { echo "::error::$TAG is not v$version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Download and verify the Arch package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p target/aur-assets && cd target/aur-assets
+          pkg="passkey-tpm_${VERSION}_amd64.pkg.tar.zst"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$pkg" -p "$pkg.sigstore.json"
+          cosign verify-blob --bundle "$pkg.sigstore.json" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$pkg"
+          echo "BIN_SHA256=$(sha256sum "$pkg" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Hash the tag archive
+        run: |
+          curl -fsSL --proto '=https' -o target/aur-assets/source.tar.gz \
+            "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz"
+          echo "SOURCE_SHA256=$(sha256sum target/aur-assets/source.tar.gz | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Render the AUR recipes
+        run: cargo xtask aur --source-sha256 "$SOURCE_SHA256" --bin-sha256 "$BIN_SHA256" --out target/aur
+      - name: Publish passkey-tpm
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
+        with:
+          pkgname: passkey-tpm
+          pkgbuild: target/aur/passkey-tpm/PKGBUILD
+          commit_username: Davi Henrique
+          commit_email: dangerousplay715@gmail.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ env.VERSION }}
+      - name: Publish passkey-tpm-bin
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
+        with:
+          pkgname: passkey-tpm-bin
+          pkgbuild: target/aur/passkey-tpm-bin/PKGBUILD
+          commit_username: Davi Henrique
+          commit_email: dangerousplay715@gmail.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ env.VERSION }}

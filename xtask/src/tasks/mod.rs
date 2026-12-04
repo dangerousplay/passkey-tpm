@@ -1,5 +1,6 @@
 //! Task registry. Each task lives in its own module and registers one entry in `TASKS`.
 
+mod aur;
 mod bench_tpm;
 mod build;
 mod ci;
@@ -100,6 +101,11 @@ pub const TASKS: &[Task] = &[
         name: "release",
         about: "GoReleaser: build .deb/.rpm/Arch packages locally (snapshot); --publish to release",
         run: release::release,
+    },
+    Task {
+        name: "aur",
+        about: "AUR PKGBUILDs of a release with pinned sums: --source-sha256 H --bin-sha256 H --out DIR",
+        run: aur::run,
     },
     Task {
         name: "version",

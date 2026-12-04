@@ -1,0 +1,24 @@
+pkgbase = passkey-tpm-bin
+	pkgdesc = TPM-backed passkeys (FIDO2/WebAuthn) for Linux, unlocked with fingerprint or PIN (prebuilt)
+	pkgver = {{ pkgver }}
+	pkgrel = 1
+	url = https://github.com/dangerousplay/passkey-tpm
+	arch = x86_64
+	license = MIT OR Apache-2.0
+	depends = tpm2-tss
+	depends = fprintd
+	depends = dbus
+	depends = polkit
+	depends = systemd
+	depends = gcc-libs
+	depends = glibc
+	optdepends = libfido2: fido2-token diagnostics
+	provides = passkey-tpm={{ pkgver }}
+	conflicts = passkey-tpm
+	noextract = passkey-tpm_{{ version }}_amd64.pkg.tar.zst
+	options = !strip
+	options = !debug
+	source = passkey-tpm_{{ version }}_amd64.pkg.tar.zst::https://github.com/dangerousplay/passkey-tpm/releases/download/v{{ version }}/passkey-tpm_{{ version }}_amd64.pkg.tar.zst
+	sha256sums = {{ bin_sha256 }}
+
+pkgname = passkey-tpm-bin
