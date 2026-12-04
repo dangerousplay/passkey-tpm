@@ -39,6 +39,7 @@ nav:
   - Home: index.md
   - How it works: architecture.md
   - Threat model: threat-model.md
+  - FAQ: faq.md
   - Design decisions:
       - ADR 0001 Rust and a verified core: adr/0001-rust-verified-core.md
       - ADR 0002 Provider and uhid: adr/0002-provider-and-uhid.md
