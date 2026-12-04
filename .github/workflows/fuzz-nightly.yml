@@ -51,6 +51,16 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Host tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 swtpm ovmf python3-venv
+      - name: Allow unprivileged user namespaces for mkosi
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; mkosi's
+        # sandbox then fails with `PermissionError: prctl`. These are the sysctls from the
+        # "Unprivileged User Namespaces" section of mkosi(1). The swtpm AppArmor profile is
+        # broken on the runner (https://gitlab.com/apparmor/apparmor/-/issues/402), so unload
+        # the profiles as mkosi's own CI action does.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo aa-teardown || true
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
