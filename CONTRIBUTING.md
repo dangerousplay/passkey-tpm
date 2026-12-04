@@ -57,6 +57,8 @@ Everything runs through `cargo xtask`; CI runs the same steps, one job each.
 | `cargo xtask fuzz [--time N] [TARGET]` | cargo-fuzz targets |
 | `cargo xtask vm` | Ubuntu 24.04 VM end-to-end suite (mkosi, swtpm, virtual fprintd) |
 | `cargo xtask dist [--destdir DIR]` | install tree / source tarball used by every package |
+| `cargo xtask vendor` | vendored-crates tarball for offline distribution builds (release asset) |
+| `cargo xtask aur --source-sha256 H --bin-sha256 H --out DIR` | AUR recipes of a release with pinned checksums |
 | `cargo xtask changelog [--latest] [--output FILE]` | `CHANGELOG.md` with git-cliff |
 | `cargo xtask release [--publish]` | GoReleaser packages (snapshot unless `--publish`) |
 | `cargo xtask version [<new> --summary TEXT] [--render\|--check]` | print or bump the version; render `packaging/templates/` |
