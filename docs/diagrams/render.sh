@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Renders the documentation figures with spinagram (https://github.com/dangerousplay/spinagram):
-#   uv tool install "spinagram[all]"
+#   uv tool install "spinagram[all]==0.7.0"
 # Wide architecture views use theme-wide/, the swimlane flows theme/.
 set -euo pipefail
 cd "$(dirname "$0")"

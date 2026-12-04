@@ -8,6 +8,16 @@ the laptop: no USB key to carry, and the private keys never leave the TPM.
 > review and the on-disk format may still change. Don't use it as the only way into an
 > important account yet; keep a backup method (another security key, recovery codes).
 
+## How it works
+
+![passkey-tpm architecture](docs/diagrams/D01-passkey-tpm-architecture.svg)
+
+Each passkey is a key pair created inside the TPM. The TPM only signs with it after the
+background service proves that you verified (fingerprint or PIN) through a per-user secret
+that the TPM itself checks, so a bug or compromise in your session can't use your keys
+without you. The core protocol logic is formally verified with
+[Verus](https://github.com/verus-lang/verus).
+
 ## Features
 
 - Sign in with passkeys on websites (Firefox, Chrome/Chromium and other browsers that support
@@ -144,15 +154,7 @@ choose *Problem report* when something fails, or *Missing support* for an unsupp
 fingerprint reader, distribution or application. Report security vulnerabilities privately
 (see [SECURITY.md](SECURITY.md)).
 
-## How it works and security
-
-![passkey-tpm architecture](docs/diagrams/D01-passkey-tpm-architecture.svg)
-
-Each passkey is a key pair created inside the TPM. The TPM only signs with it after the
-background service proves that you verified (fingerprint or PIN) through a per-user secret
-that the TPM itself checks, so a bug or compromise in your session can't use your keys
-without you. The core protocol logic is formally verified with
-[Verus](https://github.com/verus-lang/verus).
+## Security
 
 Limitations you should know about:
 
