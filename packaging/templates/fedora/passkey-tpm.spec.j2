@@ -8,40 +8,86 @@ Release:        1%{?dist}
 Summary:        TPM-backed passkeys (FIDO2/WebAuthn) for Linux
 License:        MIT OR Apache-2.0
 URL:            https://github.com/dangerousplay/passkey-tpm
+# One spec for Fedora (COPR, built by Packit from .packit.yaml) and openSUSE (OBS, sources
+# from packaging/obs/_service). Packit replaces Source0 with an archive of the release tag.
+%if 0%{?suse_version}
+# OBS: tar_scm + recompress write the tag archive; cargo_vendor writes vendor.tar.zst
+# (vendor/, .cargo/config and Cargo.lock).
+Source0:        %{name}-%{upstream_version}.tar.gz
+Source1:        vendor.tar.zst
+%else
 Source0:        %{url}/archive/v%{upstream_version}/%{name}-%{upstream_version}.tar.gz
-# COPR builds vendor crates (rust2rpm -V); a Fedora review would use system crates instead.
-Source1:        %{name}-%{upstream_version}-vendor.tar.xz
-Source2:        passkey-tpm.sysusers
+# Release asset written by `cargo xtask vendor` (vendor/); listed in the release's
+# Sigstore-signed checksums.txt. A Fedora review would use system crates instead.
+Source1:        %{url}/releases/download/v%{upstream_version}/%{name}-%{upstream_version}-vendor.tar.xz
+%endif
 
-BuildRequires:  cargo-rpm-macros >= 24
+# rust-version of the workspace (Cargo.toml).
+BuildRequires:  rust >= 1.98.1
 BuildRequires:  pkgconfig(tss2-esys)
 BuildRequires:  systemd-rpm-macros
+%if 0%{?suse_version}
+BuildRequires:  cargo-packaging
+BuildRequires:  sysuser-tools
+Requires:       dbus-1
+%{?systemd_ordering}
+%{?sysusers_requires}
+%else
+BuildRequires:  cargo-rpm-macros >= 24
+Requires:       dbus
+%endif
+# The TPM (tss2) and C libraries are found by rpm's ELF dependency generator.
 Requires:       fprintd
 Requires:       polkit
-Requires:       dbus
-%{?sysusers_requires_compat}
 
 %description
-passkey-tpm is a FIDO2/WebAuthn authenticator whose credentials are bound to the
-machine's TPM 2.0 and unlocked with fingerprint or PIN. A privileged broker holds the
-TPM policy secrets; a per-user agent exposes a virtual security key.
+passkey-tpm is a FIDO2/WebAuthn authenticator whose credentials are bound to
+the machine's TPM 2.0 and unlocked with fingerprint or PIN. A privileged broker
+holds the TPM policy secrets; a per-user agent exposes a virtual security key.
 
 %prep
 %autosetup -n %{name}-%{upstream_version} -a1
+%if !0%{?suse_version}
 %cargo_prep -v vendor
+%endif
 
 %build
+# "--" ends the macro's own options (Fedora: -n/-a/-f; openSUSE rejects any).
 %cargo_build -- -p passkey-tpm-uvd -p passkey-tpm-agent -p passkey-tpm-cli -p passkey-tpm-tray
+%if 0%{?suse_version}
+%sysusers_generate_pre packaging/sysusers/passkey-tpm.conf passkey-tpm passkey-tpm.conf
+%endif
 
 %install
 cargo run --offline -q -p xtask -- dist --no-build --destdir %{buildroot} --prefix %{_prefix} --libexecdir %{_libexecdir}
+# %%doc installs these into %%{_docdir} (openSUSE: /usr/share/doc/packages/).
+rm -rf %{buildroot}%{_datadir}/doc/%{name}
 
 %check
-%cargo_test -- -p passkey-tpm-core -p passkey-tpm-wire -p passkey-tpm-agent -p passkey-tpm-tray
+# Unit tests only: the integration tests need swtpm and a D-Bus daemon.
+%cargo_test -- -p passkey-tpm-core -p passkey-tpm-wire -p passkey-tpm-agent -p passkey-tpm-tray --lib --bins
 
-%pre
-%sysusers_create_compat %{SOURCE2}
+# The passkey-tpm system user comes from %%{_sysusersdir}/passkey-tpm.conf: rpm creates it
+# natively on Fedora 42 and later; openSUSE runs the script %%sysusers_generate_pre wrote.
+# openSUSE's %%service_add_post only applies presets that %%service_add_pre marked.
+%if 0%{?suse_version}
+%pre -f passkey-tpm.pre
+%service_add_pre passkey-tpm-uvd.service
+%systemd_user_pre passkey-tpm-agent.service
 
+%post
+%service_add_post passkey-tpm-uvd.service
+%systemd_user_post passkey-tpm-agent.service
+%udev_rules_update
+
+%preun
+%service_del_preun passkey-tpm-uvd.service
+%systemd_user_preun passkey-tpm-agent.service
+
+%postun
+%service_del_postun_with_restart passkey-tpm-uvd.service
+%udev_rules_update
+%else
 %post
 %systemd_post passkey-tpm-uvd.service
 %systemd_user_post passkey-tpm-agent.service
@@ -54,6 +100,7 @@ cargo run --offline -q -p xtask -- dist --no-build --destdir %{buildroot} --pref
 %postun
 %systemd_postun_with_restart passkey-tpm-uvd.service
 %udev_rules_update
+%endif
 
 %files
 %license LICENSE-MIT LICENSE-APACHE
