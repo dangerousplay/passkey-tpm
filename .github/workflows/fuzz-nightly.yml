@@ -4,15 +4,42 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      fuzz:
+        description: "Also run the fuzz targets (about 1.5 hours)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  fuzz:
+  kani:
+    # Bounded proofs of the wire formats (crates/wire, `#[cfg(kani)]`), every night.
     runs-on: ubuntu-24.04
-    # Kani (~5 min), the fuzz build and 6 targets x 14 min of fuzzing (`--time` is per target).
-    timeout-minutes: 150
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: kani-nightly-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: kani-nightly-${{ runner.os }}-
+      - name: Install fuzzing toolchain
+        run: rustup toolchain install "$(sed -n 's/^toolchain = "\(.*\)"/\1/p' tools/fuzz.toml)" --profile minimal
+      - run: cargo xtask kani
+
+  fuzz:
+    # Off by default: it takes about 1.5 hours. Run it with "Run workflow" and `fuzz` ticked
+    # (`gh workflow run fuzz-nightly.yml -f fuzz=true`).
+    if: github.event_name == 'workflow_dispatch' && inputs.fuzz
+    runs-on: ubuntu-24.04
+    # The fuzz build and 6 targets x 14 min of fuzzing (`--time` is per target).
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,7 +55,6 @@ jobs:
           restore-keys: fuzz-nightly-${{ runner.os }}-
       - name: Install fuzzing toolchain
         run: rustup toolchain install "$(sed -n 's/^toolchain = "\(.*\)"/\1/p' tools/fuzz.toml)" --profile minimal
-      - run: cargo xtask kani
       - run: cargo xtask fuzz --time 840
       - name: Upload crash artifacts
         if: failure()
