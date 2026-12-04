@@ -12,6 +12,7 @@ mod kani;
 mod portability;
 mod release;
 mod test;
+mod vendor;
 mod version;
 mod verus;
 mod vm;
@@ -74,6 +75,11 @@ pub const TASKS: &[Task] = &[
         name: "dist",
         about: "release build + FHS tree: [--destdir DIR] [--prefix /usr] [--libexecdir DIR] [--no-build]",
         run: dist::run,
+    },
+    Task {
+        name: "vendor",
+        about: "cargo vendor the workspace into target/dist/passkey-tpm-<version>-vendor.tar.xz",
+        run: vendor::run,
     },
     Task {
         name: "portability",

@@ -189,7 +189,7 @@ fn references_libexec(src: &str) -> bool {
     src.starts_with("packaging/systemd/") || src.ends_with(".service")
 }
 
-fn version() -> Result<String> {
+pub(super) fn version() -> Result<String> {
     let manifest = fs::read_to_string(workspace_root().join("Cargo.toml"))
         .map_err(|e| Error::Msg(e.to_string()))?;
     manifest
