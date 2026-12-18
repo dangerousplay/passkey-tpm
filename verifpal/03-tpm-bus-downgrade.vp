@@ -1,0 +1,61 @@
+// passkey-tpm AAA Model 03: Discrete TPM Bus-Protection Downgrade via Unauthenticated Capability
+//
+// Source anchors:
+//   - crates/tpm/src/srk.rs:49-68,147   detect_bus reads unauthenticated TPM_PT_MANUFACTURER on every open
+//                                       ("AMD\0" | "INTC" | "MSFT" -> BusProtection::Firmware)
+//   - crates/tpm/src/adapter.rs:198-205 GateStore pins srk_name ([pk_srk]), NOT BusProtection
+//   - crates/tpm/src/session.rs:98-101  BusProtection::Firmware drops salted SRK encryption
+//
+// Adversary: SPI/LPC bus interposer AFTER srk_name ([pk_srk]) was pinned in gates.v1.
+// In the honest discrete-TPM run, unauthenticated runtime bus-capability discovery selects encrypted
+// transport (`pk_bus_cap`), while pinned transport always salts to `[pk_srk]`. An active interposer
+// cannot substitute `[pk_srk]`, but can spoof the unauthenticated runtime bus capability (`PUBKEY(nil)`,
+// equivalent to spoofing `TPM_PT_MANUFACTURER = "INTC"`) to strip SRK session protection.
+// Expected result code: c1c0 across all session depths.
+
+attacker[active]
+
+principal DiscreteTpm[
+    generates sk_srk
+    generates sk_bus_cap
+    pk_srk = PUBKEY(sk_srk)
+    pk_bus_cap = PUBKEY(sk_bus_cap)
+]
+
+principal Broker[
+    knows private gate_auth_auto_bus
+    knows private gate_auth_pinned_bus
+    generates salt_auto
+    generates salt_pinned
+]
+
+// Provisioning already pinned [pk_srk] in gates.v1 (TPM-11/TPM-15):
+DiscreteTpm -> Broker: [pk_srk]
+
+// Runtime open: Broker queries unauthenticated GetCapability(TPM_PT_MANUFACTURER) on the bus:
+DiscreteTpm -> Broker: pk_bus_cap
+
+principal Broker[
+    // Current auto-detected BusProtection depends on unauthenticated runtime bus capability:
+    enc_salt_auto = PKE_ENC(pk_bus_cap, salt_auto)
+    protected_auto = ENC(HASH(salt_auto), gate_auth_auto_bus)
+
+    // Pinned BusProtection::Encrypted always salts directly against pinned [pk_srk]:
+    enc_salt_pinned = PKE_ENC(pk_srk, salt_pinned)
+    protected_pinned = ENC(HASH(salt_pinned), gate_auth_pinned_bus)
+]
+
+Broker -> DiscreteTpm: enc_salt_auto, protected_auto, enc_salt_pinned, protected_pinned
+
+principal DiscreteTpm[
+    dec_salt_auto = PKE_DEC(sk_bus_cap, enc_salt_auto)
+    dec_auth_auto = DEC(HASH(dec_salt_auto), protected_auto)
+
+    dec_salt_pinned = PKE_DEC(sk_srk, enc_salt_pinned)
+    dec_auth_pinned = DEC(HASH(dec_salt_pinned), protected_pinned)
+]
+
+queries[
+    confidentiality? gate_auth_auto_bus
+    confidentiality? gate_auth_pinned_bus
+]
