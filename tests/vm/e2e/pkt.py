@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import glob
 import json
 import os
@@ -62,8 +63,12 @@ def hidraw_nodes(uid: int | None = None) -> set[str]:
     for uevent in glob.glob("/sys/class/hidraw/hidraw*/device/uevent"):
         try:
             text = Path(uevent).read_text()
-        except FileNotFoundError:
-            continue  # removed since the glob (an agent took its device away on a switch)
+        except OSError as e:
+            # Removed since the glob (an agent took its device away on a switch): the file is
+            # gone, or it was still there to open but its device no longer was.
+            if e.errno in (errno.ENOENT, errno.ENODEV):
+                continue
+            raise
         if "HID_NAME=passkey-tpm" not in text:
             continue
         if uid is not None and f"HID_PHYS=passkey-tpm-agent/uid={uid}" not in text.splitlines():
