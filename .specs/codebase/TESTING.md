@@ -13,7 +13,7 @@
 | integration-tpm | swtpm, one instance per test (socket TCTI) | `crates/tpm/tests/` |
 | integration-dbus | private `dbus-daemon --session` per test | `crates/uvd/tests/` |
 | hardware | real TPM / fprintd, `#[ignore]` + feature flag | run manually, results in `docs/compat.md` |
-| vm-e2e | pytest + pytest-testinfra in an mkosi VM (swtpm, libfprint virtual device), deps locked with uv | `tests/vm/e2e/`; `cargo xtask vm`; JUnit + HTML in `target/vm/report/`; nightly CI |
+| vm-e2e | pytest + pytest-testinfra in an mkosi VM (swtpm, libfprint virtual device), deps locked with uv | `tests/vm/e2e/`; `cargo xtask vm`; JUnit + HTML in `target/vm/report/`; `slow-checks` workflow (manual) |
 
 ## Coverage matrix
 
@@ -34,7 +34,7 @@
 | quick | `cargo xtask fmt --check && cargo xtask clippy && cargo xtask test` | every task |
 | proof | `cargo xtask verus && cargo xtask kani` | tasks touching proof/bounded-proof layers |
 | fast (default) | `cargo xtask ci` (fmt, clippy, deny, test incl. swtpm, verus) ≈ 12 s | every change, PR CI |
-| full | `cargo xtask ci --full` (adds kani + fuzz 60 s/target) | nightly CI, on request |
+| full | `cargo xtask ci --full` (adds kani + fuzz 60 s/target) | before a release, on request (`gh workflow run slow-checks.yml`) |
 | build | `cargo xtask build` | config-only tasks |
 
 ## Rules
