@@ -34,6 +34,10 @@ skip = [
     # syn 2 is still used by tss-esapi 7.7's derives (enumflags2, num-derive) and by vstd,
     # which is pinned to the Verus release; everything else is on syn 3.
     { crate = "syn@2", reason = "tss-esapi 7.7 derives and the pinned vstd" },
+    # zbus 6.9 (RUSTSEC-2026-0724) moved to windows-sys 0.101 before the rest of the tree.
+    # Windows-only, so neither version is ever built into a release.
+    { crate = "windows-sys@0.61.2", reason = "other crates have not moved to 0.101 yet" },
+    { crate = "windows-link@0.2.1", reason = "dependency of windows-sys 0.61.2" },
 ]
 wildcards = "deny"
 allow-wildcard-paths = true
