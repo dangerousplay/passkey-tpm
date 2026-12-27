@@ -47,6 +47,21 @@ pub fn name_of(public_blob: &[u8]) -> Vec<u8> {
     name
 }
 
+/// The authPolicy in an object's public area.
+///
+/// # Errors
+/// [`Error::Corrupt`] if the public area is malformed or has no SHA-256 authPolicy.
+pub fn auth_policy(blobs: &KeyBlobs) -> Result<[u8; 32]> {
+    let (public, _) = from_blobs(blobs)?;
+    public
+        .auth_policy()
+        .value()
+        .try_into()
+        .map_err(|_| Error::Corrupt {
+            what: "credential authPolicy",
+        })
+}
+
 /// Loads `blobs` under the SRK and sets the object's authValue for later use.
 ///
 /// # Errors

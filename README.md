@@ -169,6 +169,7 @@ all of *your* passkeys and your PIN; it doesn't affect other users.
 | Not sure what's wrong | Hover the tray icon, or `passkey-tpm info` checks the TPM, `/dev/uhid`, fprintd and both services |
 | "TPM not available" | `passkey-tpm tpm status`; enable the TPM / fTPM / PTT in the firmware settings |
 | PIN locked or TPM lockout | wait for the TPM lockout to expire (usually minutes to hours), or reset the security key |
+| `tpm status` warns about passkeys from an older version | They were created by 0.1.0 or earlier, and another local user with TPM access could take them over ([#39](https://github.com/dangerousplay/passkey-tpm/issues/39)). They keep working; to protect them, reset the security key in the browser and register your passkeys again |
 | Every passkey fails after a CPU, motherboard or firmware change, or a TPM clear | `sudo passkey-tpm tpm status` warns about users whose state belongs to the old TPM; reset the security key in the browser, or `sudo systemctl stop passkey-tpm-uvd && sudo passkey-tpm user remove --uid <uid>`, then register your passkeys again |
 
 Logs: `journalctl -u passkey-tpm-uvd` (system service) and

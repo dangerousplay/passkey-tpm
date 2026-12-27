@@ -32,6 +32,22 @@ impl Swtpm {
         let state_dir =
             std::env::temp_dir().join(format!("passkey-tpm-swtpm-{}-{port}", std::process::id()));
         std::fs::create_dir_all(&state_dir).ok()?;
+        Self::spawn(port, state_dir)
+    }
+
+    /// Kills the TPM without an orderly shutdown and starts it again with the same state:
+    /// a machine that lost power. Drop every [`Context`] first.
+    #[allow(dead_code)] // Only some test binaries restart the TPM.
+    pub fn restart(mut self) -> Self {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let port = reserve_port_pair().expect("free ports");
+        let state_dir = self.state_dir.with_extension("restarted");
+        std::fs::rename(&self.state_dir, &state_dir).expect("move TPM state");
+        Self::spawn(port, state_dir).expect("swtpm restarts")
+    }
+
+    fn spawn(port: u16, state_dir: PathBuf) -> Option<Self> {
         let child = Command::new("swtpm")
             .args(["socket", "--tpm2", "--flags", "not-need-init,startup-clear"])
             .arg("--server")
@@ -81,6 +97,11 @@ impl Swtpm {
             .expect("valid swtpm TCTI")
     }
 
+    #[allow(dead_code)]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     pub fn context(&self) -> Context {
         Context::new(self.tcti()).expect("connect to swtpm")
     }
@@ -128,7 +149,7 @@ impl Drop for Swtpm {
 }
 
 /// Finds a port `p` such that `p` and `p + 1` are both free right now.
-fn reserve_port_pair() -> Option<u16> {
+pub fn reserve_port_pair() -> Option<u16> {
     for _ in 0..50 {
         let first = TcpListener::bind(("127.0.0.1", 0)).ok()?;
         let port = first.local_addr().ok()?.port();

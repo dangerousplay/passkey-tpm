@@ -47,12 +47,37 @@ pub fn created_here(ctx: &mut Context, store: &GateStore) -> Result<bool> {
 /// # Errors
 /// I/O errors reading `state_dir`, plus the errors of [`created_here`].
 pub fn stale_users(ctx: &mut Context, state_dir: &Path) -> Result<Vec<u32>> {
+    let mut stale = Vec::new();
+    for (uid, store) in stores(state_dir)? {
+        if !created_here(ctx, &store)? {
+            stale.push(uid);
+        }
+    }
+    Ok(stale)
+}
+
+/// The uids in `state_dir` with gates from before passkey-tpm#39: another TPM user could take
+/// over the passkeys bound to them. Resetting the user's security key removes those gates.
+///
+/// # Errors
+/// I/O errors reading `state_dir`.
+pub fn users_with_legacy_gates(state_dir: &Path) -> Result<Vec<u32>> {
+    let legacy = |store: &GateStore| store.hardened.as_ref().is_none_or(|h| h.legacy.is_some());
+    Ok(stores(state_dir)?
+        .into_iter()
+        .filter(|(_, store)| legacy(store))
+        .map(|(uid, _)| uid)
+        .collect())
+}
+
+/// Every user's readable gate state, by uid.
+fn stores(state_dir: &Path) -> Result<Vec<(u32, GateStore)>> {
     let entries = match std::fs::read_dir(state_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let mut stale = Vec::new();
+    let mut stores = Vec::new();
     for entry in entries {
         let entry = entry?;
         let Some(uid) = entry
@@ -68,12 +93,10 @@ pub fn stale_users(ctx: &mut Context, state_dir: &Path) -> Result<Vec<u32>> {
         let Ok(store) = GateStore::decode(&bytes) else {
             continue;
         };
-        if !created_here(ctx, &store)? {
-            stale.push(uid);
-        }
+        stores.push((uid, store));
     }
-    stale.sort_unstable();
-    Ok(stale)
+    stores.sort_unstable_by_key(|(uid, _)| *uid);
+    Ok(stores)
 }
 
 /// The TPM's dictionary-attack state. Shared by every TPM user on the machine.

@@ -144,6 +144,13 @@
 **Trade-off:** no use from seatless sessions (SSH); requires logind.
 **Impact:** `passkey_tpm_uv::seat`; `Broker::new` takes a `SessionPolicy`; VM scenarios log users in on VTs and switch with `chvt`.
 
+### AD-025: Write-once UV/UP gates; remembered bus protection (2026-12-27)
+
+**Decision:** UV/UP gates are `POLICYWRITE` NV indexes whose authPolicy names a one-time write key. The broker writes them once (sets `TPMA_NV_WRITTEN`, part of the Name), confirms Name then secret, and drops the key. Existing users get them with their next makeCredential (`gates.v1` version 3); their old gates stay for old passkeys. The TPM type is remembered machine-wide in `bus.v1` and encryption is never dropped later.
+**Reason:** #39: NV Names don't cover the authValue, so T1 could redefine a gate with the empty Owner password and use the victim's credentials (reproduced on swtpm). `TPMA_NV_POLICY_DELETE` needs platform authorisation; keyedHash gates would add a `TPM2_Load` per use.
+**Trade-off:** A deleted gate can't be recreated (reset and re-register). Passkeys from 0.1.0 and earlier stay exposed until registered again. Not yet measured on hardware.
+**Impact:** Supersedes AD-013 item 1 for new gates; ADR 0003 amendment 2; `passkey_tpm_core::{gate_index, bus}` (Verus).
+
 ### AD-024: tracing for logs, snafu for errors, color-eyre for reports (2026-12-02)
 
 **Decision:** Every binary installs `passkey-tpm-log` first: one `tracing` subscriber (filter `PASSKEY_TPM_LOG`, then `RUST_LOG`, then the binary's default; journald with structured `F_*` fields when stderr is the service's journal stream, stderr `fmt` otherwise, ANSI only on a terminal) and the `color-eyre` hook (no colours off a terminal, no env-var section). OS-side crates (tpm, uv, uvd, agent, cli, tray, transport-uhid) use `snafu` error types with context (path, uid, D-Bus step); `core` and `wire` keep their verified, portable error enums (AD-008, AD-015). The TPM adapter logs an error's cause chain before turning it into a CTAP status (`tpm_error`). `clippy::print_stderr` is denied workspace-wide. Spec: `.specs/features/observability-errors/`.

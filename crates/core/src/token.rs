@@ -30,7 +30,7 @@ pub open spec fn spec_rp_ok(bound: Option<[u8; 32]>, rp: [u8; 32]) -> bool {
 }
 
 #[allow(clippy::indexing_slicing)] // Verus proves bounds
-fn eq32(a: &[u8; 32], b: &[u8; 32]) -> (r: bool)
+pub(crate) fn eq32(a: &[u8; 32], b: &[u8; 32]) -> (r: bool)
     ensures
         r == (*a == *b),
 {
