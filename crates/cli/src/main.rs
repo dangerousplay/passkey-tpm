@@ -122,6 +122,11 @@ fn tpm_status() -> Result<(), CliError> {
             println!("{}", stale_user_warning(uid));
         }
     }
+    if let Ok(users) = health::users_with_legacy_gates(Path::new(STATE_DIR)) {
+        for uid in users {
+            println!("{}", legacy_gates_warning(uid));
+        }
+    }
     let da = health::da_status(&mut ctx).context(DaStatusSnafu)?;
     println!(
         "dictionary-attack: {} of {} failures, recovery {} s, in lockout: {}",
@@ -148,6 +153,15 @@ fn stale_user_warning(uid: u32) -> String {
         "WARNING: user {uid}'s passkeys and PIN were created on a TPM that was cleared or \
          replaced (a firmware TPM is replaced with the CPU) and can't be used any more. \
          Reset the security key in the browser, or run `passkey-tpm user remove --uid {uid}`."
+    )
+}
+
+/// What `tpm status` says about a user with gates from before passkey-tpm#39.
+fn legacy_gates_warning(uid: u32) -> String {
+    format!(
+        "WARNING: user {uid} has passkeys from a version whose TPM gates another local user with \
+         TPM access (the `tss` group) can take over. Reset the security key in the browser, or \
+         run `passkey-tpm user remove --uid {uid}`, then register the passkeys again."
     )
 }
 
@@ -260,10 +274,11 @@ fn remove_user(ctx: &mut Context, state_dir: &Path, uid: u32) -> Result<String, 
     }
     std::fs::remove_dir_all(&dir).context(RemoveStateSnafu { path: &dir })?;
     Ok(if here {
-        format!(
-            "removed user {uid}: gates {:#x}, {:#x}, {:#x}",
-            store.pin_nv_index, store.uv.nv_index, store.up.nv_index
-        )
+        let gates: Vec<String> = gates::indexes(&store)
+            .iter()
+            .map(|index| format!("{index:#x}"))
+            .collect();
+        format!("removed user {uid}: gates {}", gates.join(", "))
     } else {
         format!(
             "removed user {uid}: state from a TPM that was cleared or replaced, its gates went with it"

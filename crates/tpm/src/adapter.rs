@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use passkey_tpm_core::bus::{self, BusProtection};
 use passkey_tpm_core::cred_location::find_credential;
+use passkey_tpm_core::gate_index::{gate_generation, GateGeneration};
 use passkey_tpm_core::tpm_iface::{
     CredBlobs, CredProtect, GateKind, ResidentEntry, ResidentKey, RpIdHash, TpmError, TpmOps, Uid,
 };
@@ -18,10 +20,10 @@ use snafu::ResultExt;
 
 use crate::error::{tpm_error, Error, Result, StateFileSnafu};
 use crate::gates::GateIndexes;
-use crate::policy::GateNames;
+use crate::policy::{self, GateNames, Purpose};
 use crate::sign::UserGates;
 use crate::srk::Srk;
-use crate::{credential, credtag, fsutil, gates, nvgate, pin, sign, srk};
+use crate::{credential, credtag, fsutil, gates, nvgate, objects, pin, sign, srk};
 
 /// A user's persisted gate state, in their directory under the state directory.
 pub const GATES_FILE: &str = "gates.v1";
@@ -34,6 +36,9 @@ const MAX_PIN_RETRIES: u8 = 8;
 /// Per-uid wrong-PIN ledgers (HARD-05), outside the user directories so that
 /// authenticatorReset doesn't clear them.
 const DA_DIR: &str = "da";
+/// The TPM type first seen, `encrypted` or `firmware` ([`bus::decide`]). A property of the
+/// machine, so it is outside the user directories.
+pub const BUS_FILE: &str = "bus.v1";
 
 /// Wrong PINs a uid has charged to the TPM-wide dictionary-attack counter and not yet had
 /// forgiven. File format: `u32 failures ‖ u64 since` (big-endian, Unix seconds).
@@ -90,6 +95,34 @@ fn now_s() -> u64 {
 struct User {
     store: GateStore,
     names: GateNames,
+    /// The gates of passkeys created before [`gates::harden`], if they can still be used.
+    legacy: Option<(GateStore, GateNames)>,
+}
+
+impl User {
+    /// The gates `blobs` was bound to when it was created. For a credential that isn't this
+    /// user's that is the current ones, which the TPM then refuses.
+    fn gates_of(&self, blobs: &CredBlobs, rp: &RpIdHash) -> Result<UserGates<'_>> {
+        let current = UserGates {
+            store: &self.store,
+            names: &self.names,
+        };
+        let Some((store, names)) = &self.legacy else {
+            return Ok(current);
+        };
+        let bound_to = objects::auth_policy(&blobs.key)?;
+        let branches = policy::gates_for(blobs.protect, Purpose::Sign);
+        let expected = |names| policy::key_policy(names, rp, branches).ok();
+        let generation = gate_generation(
+            &bound_to,
+            expected(&self.names).as_ref(),
+            expected(names).as_ref(),
+        );
+        Ok(match generation {
+            Some(GateGeneration::Legacy) => UserGates { store, names },
+            Some(GateGeneration::Hardened) | None => current,
+        })
+    }
 }
 
 /// The broker's TPM backend.
@@ -125,17 +158,50 @@ impl TpmBackend {
         if let Some(srk) = &self.srk {
             return Ok(srk.clone());
         }
-        let srk = srk::ensure(&mut self.ctx)?;
+        let mut srk = srk::ensure(&mut self.ctx)?;
+        srk.bus = self.bus_protection()?;
         self.srk = Some(srk.clone());
         Ok(srk)
+    }
+
+    /// The TPM type to assume. What the TPM says is not authenticated, so the first answer is
+    /// remembered and encryption is never dropped later (passkey-tpm#39).
+    fn bus_protection(&mut self) -> Result<BusProtection> {
+        let path = self.state_dir.join(BUS_FILE);
+        let remembered = match std::fs::read(&path) {
+            Ok(bytes) if bytes == b"firmware\n" => Some(BusProtection::Firmware),
+            // Anything unexpected is read as the stricter answer.
+            Ok(_) => Some(BusProtection::Encrypted),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(Error::StateFile { path, source }),
+        };
+        let reported = srk::reported_bus(&mut self.ctx);
+        let decision = bus::decide(srk::bus_override(), remembered, reported);
+        if remembered == Some(BusProtection::Encrypted) && reported == Some(BusProtection::Firmware)
+        {
+            tracing::warn!(
+                path = %path.display(),
+                "the TPM now reports to be a firmware TPM; sessions stay encrypted. If the \
+                 hardware was changed on purpose, delete this file and restart the broker"
+            );
+        }
+        if let Some(mode) = decision.remember {
+            let text: &[u8] = match mode {
+                BusProtection::Firmware => b"firmware\n",
+                BusProtection::Encrypted => b"encrypted\n",
+            };
+            create_private_dir(&self.state_dir)?;
+            fsutil::write_atomic(&path, text).context(StateFileSnafu { path })?;
+        }
+        Ok(decision.mode)
     }
 
     fn user_dir(&self, uid: Uid) -> PathBuf {
         self.state_dir.join(uid.0.to_string())
     }
 
-    /// Three NV indexes in our range not currently defined on the TPM.
-    fn allocate_nv_indexes(&mut self) -> Result<GateIndexes> {
+    /// `N` NV indexes in our range not currently defined on the TPM.
+    fn allocate_nv_indexes<const N: usize>(&mut self) -> Result<[u32; N]> {
         let (data, _) = self.ctx.execute_without_session(|ctx| {
             ctx.get_capability(CapabilityType::Handles, nvgate::NV_BASE, 1024)
         })?;
@@ -145,17 +211,25 @@ impl TpmBackend {
             });
         };
         let used: Vec<u32> = list.iter().map(|h| u32::from(*h)).collect();
-        let mut free = (nvgate::NV_BASE..=nvgate::NV_LAST).filter(|i| !used.contains(i));
-        let mut next = || {
-            free.next().ok_or(Error::Corrupt {
-                what: "no free NV index",
-            })
-        };
-        Ok(GateIndexes {
-            pin: next()?,
-            uv: next()?,
-            up: next()?,
+        let free: Vec<u32> = (nvgate::NV_BASE..=nvgate::NV_LAST)
+            .filter(|i| !used.contains(i))
+            .take(N)
+            .collect();
+        free.try_into().map_err(|_| Error::Corrupt {
+            what: "no free NV index",
         })
+    }
+
+    /// `uid`'s gate state on disk, if any.
+    fn read_gates(&self, uid: Uid) -> Result<Option<GateStore>> {
+        let path = self.user_dir(uid).join(GATES_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => GateStore::decode(&bytes)
+                .map(Some)
+                .map_err(|_| Error::Corrupt { what: "gates.v1" }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(Error::StateFile { path, source }),
+        }
     }
 
     /// Loads `uid`'s persisted gate state; `false` if the user has none yet.
@@ -163,13 +237,8 @@ impl TpmBackend {
         if self.users.contains_key(&uid.0) {
             return Ok(true);
         }
-        let path = self.user_dir(uid).join(GATES_FILE);
-        let mut store = match std::fs::read(&path) {
-            Ok(bytes) => {
-                GateStore::decode(&bytes).map_err(|_| Error::Corrupt { what: "gates.v1" })?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(source) => return Err(Error::StateFile { path, source }),
+        let Some(mut store) = self.read_gates(uid)? else {
+            return Ok(false);
         };
         if store.pending_pin.is_some() {
             // A PIN change was interrupted (HARD-06): finish it, so the new PIN is in force.
@@ -201,7 +270,23 @@ impl TpmBackend {
             return Err(Error::SrkMismatch);
         }
         let names = gates::names(&mut self.ctx, &store)?;
-        self.users.insert(uid.0, User { store, names });
+        // Old gates that are gone must not take the user's other passkeys with them.
+        let legacy =
+            gates::legacy_view(&store).and_then(|view| match gates::names(&mut self.ctx, &view) {
+                Ok(names) => Some((view, names)),
+                Err(e) => {
+                    tracing::warn!(uid = uid.0, error = %e, "gates of older passkeys are unusable");
+                    None
+                }
+            });
+        self.users.insert(
+            uid.0,
+            User {
+                store,
+                names,
+                legacy,
+            },
+        );
         Ok(())
     }
 
@@ -212,12 +297,40 @@ impl TpmBackend {
             return Ok(());
         }
         let srk = self.srk()?;
-        let indexes = self.allocate_nv_indexes()?;
-        let store = gates::provision(&mut self.ctx, &srk, indexes)?;
+        let [pin, uv, up] = self.allocate_nv_indexes()?;
+        let store = gates::provision(&mut self.ctx, &srk, GateIndexes { pin, uv, up })?;
         if let Err(e) = self.write_gates(uid, &store) {
             gates::discard(&mut self.ctx, &store);
             return Err(e);
         }
+        self.insert_user(uid, store)
+    }
+
+    /// Like [`Self::load_or_provision`], and moves a user from before passkey-tpm#39 to
+    /// write-once gates. New passkeys are never bound to gates that can be replaced: if this
+    /// fails, no passkey is created.
+    fn load_hardened(&mut self, uid: Uid) -> Result<()> {
+        self.load_or_provision(uid)?;
+        let Some(old) = self
+            .users
+            .get(&uid.0)
+            .filter(|u| u.store.hardened.is_none())
+            .map(|u| u.store.clone())
+        else {
+            return Ok(());
+        };
+        let srk = self.srk()?;
+        let new = self.allocate_nv_indexes::<2>()?;
+        let store = gates::harden(&mut self.ctx, &srk, &old, new)?;
+        if let Err(e) = self.write_gates(uid, &store) {
+            gates::undefine_all(&mut self.ctx, &new);
+            return Err(e);
+        }
+        tracing::warn!(
+            uid = uid.0,
+            "new passkeys use hardened gates; passkeys created before this must be registered \
+             again to be protected from other TPM users"
+        );
         self.insert_user(uid, store)
     }
 
@@ -386,6 +499,7 @@ impl TpmOps for TpmBackend {
         protect: CredProtect,
         with_hmac: bool,
     ) -> std::result::Result<CredBlobs, TpmError> {
+        self.load_hardened(uid).map_err(tpm_error)?;
         self.with_user(uid, |ctx, srk, user| {
             credential::create(ctx, srk, &user.names, rp, protect, with_hmac)
         })
@@ -463,10 +577,7 @@ impl TpmOps for TpmBackend {
     ) -> std::result::Result<Vec<u8>, TpmError> {
         // No gates: the credential can't be this user's.
         self.with_existing_user(uid, Err(TpmError::PolicyFailed), |ctx, srk, user| {
-            let gates = UserGates {
-                store: &user.store,
-                names: &user.names,
-            };
+            let gates = user.gates_of(blobs, rp)?;
             sign::sign(ctx, srk, &gates, blobs, rp, gate, digest)
         })
     }
@@ -480,10 +591,7 @@ impl TpmOps for TpmBackend {
         salt: &[u8; 32],
     ) -> std::result::Result<[u8; 32], TpmError> {
         self.with_existing_user(uid, Err(TpmError::PolicyFailed), |ctx, srk, user| {
-            let gates = UserGates {
-                store: &user.store,
-                names: &user.names,
-            };
+            let gates = user.gates_of(blobs, rp)?;
             sign::hmac(ctx, srk, &gates, blobs, rp, gate, salt)
         })
     }
@@ -603,17 +711,19 @@ impl TpmOps for TpmBackend {
 
     fn reset_user(&mut self, uid: Uid) -> std::result::Result<(), TpmError> {
         let dir = self.user_dir(uid);
-        let result = match self.load(uid) {
-            Ok(true) => self.with_user(uid, |ctx, _, user| gates::remove(ctx, &user.store)),
-            Ok(false) => Ok(()),
-            // State from a TPM that was cleared or replaced (`health::created_here`): its
-            // gates went with that TPM, and the NV indexes it lists may belong to another
-            // user now. Only the files are left to remove.
-            Err(Error::SrkMismatch) => Ok(()),
-            Err(e) => Err(tpm_error(e)),
-        };
+        // From disk, not through `load`: a reset must also work once another TPM user has
+        // deleted or replaced the gates.
+        let result = self.read_gates(uid).and_then(|store| match store {
+            // State from a TPM that was cleared or replaced (`health::created_here`) is
+            // skipped: its gates went with that TPM, and the NV indexes it lists may belong
+            // to another user now. Only the files are left to remove.
+            Some(store) if store.srk_name == self.srk()?.name => {
+                gates::remove(&mut self.ctx, &store)
+            }
+            _ => Ok(()),
+        });
         self.users.remove(&uid.0);
-        result?;
+        result.map_err(tpm_error)?;
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

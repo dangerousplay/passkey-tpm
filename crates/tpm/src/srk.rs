@@ -6,6 +6,8 @@
 //! it); if the slot is empty we create the TCG ECC P-256 SRK. Its Name is pinned
 //! when the broker provisions a user; a different Name later means the TPM was cleared.
 
+use passkey_tpm_core::bus;
+pub use passkey_tpm_core::bus::BusProtection;
 use tss_esapi::attributes::ObjectAttributesBuilder;
 use tss_esapi::handles::{KeyHandle, ObjectHandle, PersistentTpmHandle, TpmHandle};
 use tss_esapi::interface_types::algorithm::{HashingAlgorithm, PublicAlgorithm};
@@ -31,40 +33,33 @@ pub struct Srk {
     pub bus: BusProtection,
 }
 
-/// Whether commands carrying secrets must use salted, parameter-encrypted sessions.
-///
-/// A discrete TPM sits on an LPC/SPI/I2C bus that can be sniffed or interposed, so gate
-/// authValues and hmac-secret outputs must be encrypted. A firmware TPM (AMD fTPM, Intel PTT,
-/// Microsoft Pluton) runs inside the SoC: there is no external bus, and salted sessions only
-/// add latency (each costs a context swap through the kernel resource manager).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BusProtection {
-    /// No exposed bus: plain password authorisation, no parameter encryption.
-    Firmware,
-    /// Salted HMAC sessions with parameter encryption for every secret.
-    Encrypted,
-}
-
 /// TPM_PT_MANUFACTURER values of firmware TPMs.
 const FIRMWARE_VENDORS: [&[u8; 4]; 3] = [b"AMD\0", b"INTC", b"MSFT"];
 
-/// Detects the TPM type. `PASSKEY_TPM_BUS_PROTECTION=encrypted|firmware` overrides it;
-/// unknown vendors get [`BusProtection::Encrypted`].
-fn detect_bus(ctx: &mut Context) -> BusProtection {
+/// The admin's `PASSKEY_TPM_BUS_PROTECTION=encrypted|firmware` override.
+#[must_use]
+pub fn bus_override() -> Option<BusProtection> {
     match std::env::var("PASSKEY_TPM_BUS_PROTECTION").as_deref() {
-        Ok("encrypted") => return BusProtection::Encrypted,
-        Ok("firmware") => return BusProtection::Firmware,
-        _ => {}
+        Ok("encrypted") => Some(BusProtection::Encrypted),
+        Ok("firmware") => Some(BusProtection::Firmware),
+        _ => None,
     }
+}
+
+/// The TPM type according to the TPM's manufacturer property; unknown vendors count as
+/// [`BusProtection::Encrypted`]. `None` if it can't be read. **Not authenticated**: someone on
+/// the bus can change the answer, so [`crate::adapter::TpmBackend`] remembers it.
+pub fn reported_bus(ctx: &mut Context) -> Option<BusProtection> {
     let vendor = ctx
         .get_tpm_property(tss_esapi::constants::PropertyTag::Manufacturer)
         .ok()
-        .flatten()
-        .map(u32::to_be_bytes);
-    match vendor {
-        Some(v) if FIRMWARE_VENDORS.iter().any(|f| **f == v) => BusProtection::Firmware,
-        _ => BusProtection::Encrypted,
-    }
+        .flatten()?
+        .to_be_bytes();
+    Some(if FIRMWARE_VENDORS.iter().any(|f| **f == vendor) {
+        BusProtection::Firmware
+    } else {
+        BusProtection::Encrypted
+    })
 }
 
 /// TCG "TPM 2.0 Provisioning Guidance" ECC P-256 SRK template (restricted decryption key,
@@ -144,7 +139,8 @@ pub fn open(ctx: &mut Context) -> Result<Srk> {
     if !matches_template(&public)? {
         return Err(Error::NotAnSrk);
     }
-    let bus = detect_bus(ctx);
+    let reported = reported_bus(ctx);
+    let bus = bus::decide(bus_override(), None, reported).mode;
     Ok(Srk {
         handle,
         name: name.value().to_vec(),

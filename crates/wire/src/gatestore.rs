@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! b"PKTG"  magic
-//! u8       version: 1, or 2 while a PIN change is pending
+//! u8       version: 3; 1, or 2 while a PIN change is pending, for files from 0.1.0 and earlier
 //! u32      PIN gate NV index (big-endian)
 //! [u8;32]  Argon2id salt
 //! u8       PIN state: 0 = no PIN set yet (followed by [u8;32] bootstrap authValue), 1 = set
@@ -17,12 +17,21 @@
 //! TPM2B    SRK Name
 //! version 2 only:
 //! [u8;32]  new Argon2id salt, [u8;32] new PIN gate authValue (pending PIN change)
+//! version 3 only:
+//! [u8;32]  authPolicy of the UV and UP gates (their one-time write key)
+//! u8       legacy gates: 0 = none, 1 = followed by a UV and a UP gate as above
+//! u8       pending PIN change: 0 = none, 1 = followed by the version 2 fields
 //! ```
+//!
+//! Versions 1 and 2 hold UV and UP gates that another TPM user can take over
+//! (passkey-tpm#39). They are still read and written so that existing passkeys work; the
+//! broker moves the user to version 3 before it creates another passkey, keeping the old
+//! gates as [`Hardened::legacy`].
 //!
 //! A PIN change redefines the PIN NV index (AD-011). The broker writes the new values as a
 //! pending change *before* touching the index and clears it afterwards, so a crash at any
-//! point leaves a file from which the change can be completed (HARD-06). Files without a
-//! pending change keep version 1; a reader that doesn't know version 2 fails closed.
+//! point leaves a file from which the change can be completed (HARD-06). A reader that
+//! doesn't know a version fails closed.
 
 use core::fmt;
 
@@ -34,7 +43,9 @@ pub const MAGIC: [u8; 4] = *b"PKTG";
 pub const VERSION: u8 = 1;
 /// Version of a file that carries a [`PendingPin`].
 pub const VERSION_PENDING_PIN: u8 = 2;
-/// Generous upper bound; real files are about 250 bytes.
+/// Version of a file whose UV and UP gates are write-once ([`Hardened`]).
+pub const VERSION_HARDENED: u8 = 3;
+/// Generous upper bound; real files are at most about 420 bytes.
 pub const MAX_LEN: usize = 1024;
 
 /// A 32-byte secret, wiped from memory on drop.
@@ -63,6 +74,22 @@ pub struct PendingPin {
     pub auth: AuthValue,
 }
 
+/// A user's UV and UP gates from before passkey-tpm#39.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyGates {
+    pub uv: Gate,
+    pub up: Gate,
+}
+
+/// What makes [`GateStore::uv`] and [`GateStore::up`] write-once gates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hardened {
+    /// The gates' authPolicy. It names their discarded write key and is part of their Names.
+    pub write_policy: [u8; 32],
+    /// The gates that passkeys created before the upgrade are bound to.
+    pub legacy: Option<LegacyGates>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateStore {
     pub pin_nv_index: u32,
@@ -72,6 +99,8 @@ pub struct GateStore {
     pub pin_bootstrap: Option<AuthValue>,
     pub uv: Gate,
     pub up: Gate,
+    /// `None` if `uv` and `up` themselves are gates from before passkey-tpm#39.
+    pub hardened: Option<Hardened>,
     /// Per-user key for credential-ID tags (recognising own credentials before a gesture).
     pub cred_mac_key: AuthValue,
     pub srk_name: Vec<u8>,
@@ -87,6 +116,7 @@ pub enum DecodeError {
     UnknownVersion,
     EmptyField,
     InvalidPinState,
+    InvalidFlag,
     TrailingBytes,
 }
 
@@ -114,18 +144,45 @@ fn u32_be(r: &mut Reader<'_>) -> Result<u32, DecodeError> {
     Ok(u32::from_be_bytes(array(r.take(4)?)?))
 }
 
+fn flag(r: &mut Reader<'_>) -> Result<bool, DecodeError> {
+    match r.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(DecodeError::InvalidFlag),
+    }
+}
+
+fn gate(r: &mut Reader<'_>) -> Result<Gate, DecodeError> {
+    Ok(Gate {
+        nv_index: u32_be(r)?,
+        auth: secret(r)?,
+    })
+}
+
+fn pending(r: &mut Reader<'_>) -> Result<PendingPin, DecodeError> {
+    Ok(PendingPin {
+        salt: array(r.take(32)?)?,
+        auth: secret(r)?,
+    })
+}
+
+fn push_gate(out: &mut Vec<u8>, gate: &Gate) {
+    out.extend_from_slice(&gate.nv_index.to_be_bytes());
+    out.extend_from_slice(gate.auth.0.as_slice());
+}
+
 impl GateStore {
     /// Serialises the store. The returned buffer contains secrets and is wiped on drop.
     ///
     /// # Errors
     /// [`EncodeError`] if the SRK Name is empty or too long.
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, EncodeError> {
-        let mut out = Zeroizing::new(Vec::with_capacity(320));
+        let mut out = Zeroizing::new(Vec::with_capacity(MAX_LEN));
         out.extend_from_slice(&MAGIC);
-        out.push(if self.pending_pin.is_some() {
-            VERSION_PENDING_PIN
-        } else {
-            VERSION
+        out.push(match (&self.hardened, &self.pending_pin) {
+            (Some(_), _) => VERSION_HARDENED,
+            (None, Some(_)) => VERSION_PENDING_PIN,
+            (None, None) => VERSION,
         });
         out.extend_from_slice(&self.pin_nv_index.to_be_bytes());
         out.extend_from_slice(&self.pin_salt);
@@ -137,8 +194,7 @@ impl GateStore {
             None => out.push(1),
         }
         for gate in [&self.uv, &self.up] {
-            out.extend_from_slice(&gate.nv_index.to_be_bytes());
-            out.extend_from_slice(gate.auth.0.as_slice());
+            push_gate(&mut out, gate);
         }
         out.extend_from_slice(self.cred_mac_key.0.as_slice());
         if self.srk_name.is_empty() {
@@ -147,6 +203,15 @@ impl GateStore {
         let len = u16::try_from(self.srk_name.len()).map_err(|_| EncodeError::TooLong)?;
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(&self.srk_name);
+        if let Some(hardened) = &self.hardened {
+            out.extend_from_slice(&hardened.write_policy);
+            out.push(u8::from(hardened.legacy.is_some()));
+            if let Some(legacy) = &hardened.legacy {
+                push_gate(&mut out, &legacy.uv);
+                push_gate(&mut out, &legacy.up);
+            }
+            out.push(u8::from(self.pending_pin.is_some()));
+        }
         if let Some(pending) = &self.pending_pin {
             out.extend_from_slice(&pending.salt);
             out.extend_from_slice(pending.auth.0.as_slice());
@@ -170,7 +235,7 @@ impl GateStore {
             return Err(DecodeError::BadMagic);
         }
         let version = r.u8()?;
-        if version != VERSION && version != VERSION_PENDING_PIN {
+        if !matches!(version, VERSION | VERSION_PENDING_PIN | VERSION_HARDENED) {
             return Err(DecodeError::UnknownVersion);
         }
         let pin_nv_index = u32_be(&mut r)?;
@@ -180,24 +245,34 @@ impl GateStore {
             1 => None,
             _ => return Err(DecodeError::InvalidPinState),
         };
-        let uv = Gate {
-            nv_index: u32_be(&mut r)?,
-            auth: secret(&mut r)?,
-        };
-        let up = Gate {
-            nv_index: u32_be(&mut r)?,
-            auth: secret(&mut r)?,
-        };
+        let uv = gate(&mut r)?;
+        let up = gate(&mut r)?;
         let cred_mac_key = secret(&mut r)?;
         let srk_name = r.len16_prefixed()?.to_vec();
         if srk_name.is_empty() {
             return Err(DecodeError::EmptyField);
         }
-        let pending_pin = if version == VERSION_PENDING_PIN {
-            Some(PendingPin {
-                salt: array(r.take(32)?)?,
-                auth: secret(&mut r)?,
+        let hardened = if version == VERSION_HARDENED {
+            Some(Hardened {
+                write_policy: array(r.take(32)?)?,
+                legacy: if flag(&mut r)? {
+                    Some(LegacyGates {
+                        uv: gate(&mut r)?,
+                        up: gate(&mut r)?,
+                    })
+                } else {
+                    None
+                },
             })
+        } else {
+            None
+        };
+        let has_pending = match version {
+            VERSION_HARDENED => flag(&mut r)?,
+            _ => version == VERSION_PENDING_PIN,
+        };
+        let pending_pin = if has_pending {
+            Some(pending(&mut r)?)
         } else {
             None
         };
@@ -210,6 +285,7 @@ impl GateStore {
             pin_bootstrap,
             uv,
             up,
+            hardened,
             cred_mac_key,
             srk_name,
             pending_pin,
@@ -254,6 +330,7 @@ mod tests {
                 nv_index: 0x0150_0003,
                 auth: secret(4),
             },
+            hardened: None,
             cred_mac_key: secret(0x77),
             srk_name: vec![0, 0x0b, 7, 7, 7],
             pending_pin: None,
@@ -329,6 +406,61 @@ mod tests {
         assert_eq!(store.encode().unwrap().as_slice(), v1.as_slice());
     }
 
+    fn hardened(legacy: bool) -> GateStore {
+        GateStore {
+            hardened: Some(Hardened {
+                write_policy: [0x33; 32],
+                legacy: legacy.then(|| LegacyGates {
+                    uv: Gate {
+                        nv_index: 0x0150_0008,
+                        auth: secret(0x18),
+                    },
+                    up: Gate {
+                        nv_index: 0x0150_0009,
+                        auth: secret(0x19),
+                    },
+                }),
+            }),
+            ..sample()
+        }
+    }
+
+    #[test]
+    fn hardened_gates_round_trip_as_version_3() {
+        for legacy in [false, true] {
+            for pending in [false, true] {
+                let store = GateStore {
+                    pending_pin: pending.then(|| PendingPin {
+                        salt: [5; 32],
+                        auth: secret(6),
+                    }),
+                    ..hardened(legacy)
+                };
+                let bytes = store.encode().unwrap();
+                assert_eq!(bytes[4], VERSION_HARDENED);
+                assert_eq!(GateStore::decode(&bytes), Ok(store));
+            }
+        }
+    }
+
+    /// A version 3 file can't be passed off as an older one, which would make the broker
+    /// treat its gates as legacy gates, nor the reverse.
+    #[test]
+    fn versions_are_not_interchangeable() {
+        let v3 = hardened(false).encode().unwrap();
+        for version in [VERSION, VERSION_PENDING_PIN] {
+            let mut relabelled = v3.to_vec();
+            relabelled[4] = version;
+            assert!(GateStore::decode(&relabelled).is_err());
+        }
+        let mut v1 = sample().encode().unwrap().to_vec();
+        v1[4] = VERSION_HARDENED;
+        assert_eq!(GateStore::decode(&v1), Err(DecodeError::Truncated));
+        let mut bad_flag = v3.to_vec();
+        *bad_flag.last_mut().unwrap() = 2;
+        assert_eq!(GateStore::decode(&bad_flag), Err(DecodeError::InvalidFlag));
+    }
+
     #[test]
     fn corrupt_files_are_errors() {
         let good = sample().encode().unwrap();
@@ -383,6 +515,7 @@ mod tests {
             bootstrap in prop::option::of(any::<[u8; 32]>()),
             pending in prop::option::of((any::<[u8; 32]>(), any::<[u8; 32]>())),
             srk_name in prop::collection::vec(any::<u8>(), 1..100),
+            generation in prop::option::of(any::<bool>()),
         ) {
             let store = GateStore {
                 pin_bootstrap: bootstrap.map(|b| AuthValue(Zeroizing::new(b))),
@@ -391,7 +524,7 @@ mod tests {
                     salt,
                     auth: AuthValue(Zeroizing::new(auth)),
                 }),
-                ..sample()
+                ..generation.map_or_else(sample, hardened)
             };
             let bytes = store.encode().unwrap();
             prop_assert_eq!(GateStore::decode(&bytes), Ok(store));
