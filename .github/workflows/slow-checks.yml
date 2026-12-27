@@ -1,8 +1,7 @@
-name: slow-checks-nightly
+name: slow-checks
 
+# Started by hand, e.g. before a release: `gh workflow run slow-checks.yml`.
 on:
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       fuzz:
@@ -15,7 +14,7 @@ permissions:
 
 jobs:
   kani:
-    # Bounded proofs of the wire formats (crates/wire, `#[cfg(kani)]`), every night.
+    # Bounded proofs of the wire formats (crates/wire, `#[cfg(kani)]`).
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -27,16 +26,16 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: kani-nightly-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: kani-nightly-${{ runner.os }}-
+          key: kani-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: kani-${{ runner.os }}-
       - name: Install fuzzing toolchain
         run: rustup toolchain install "$(sed -n 's/^toolchain = "\(.*\)"/\1/p' tools/fuzz.toml)" --profile minimal
       - run: cargo xtask kani
 
   fuzz:
     # Off by default: it takes about 1.5 hours. Run it with "Run workflow" and `fuzz` ticked
-    # (`gh workflow run fuzz-nightly.yml -f fuzz=true`).
-    if: github.event_name == 'workflow_dispatch' && inputs.fuzz
+    # (`gh workflow run slow-checks.yml -f fuzz=true`).
+    if: inputs.fuzz
     runs-on: ubuntu-24.04
     # The fuzz build and 6 targets x 14 min of fuzzing (`--time` is per target).
     timeout-minutes: 120
@@ -51,8 +50,8 @@ jobs:
             target
             fuzz/target
             fuzz/corpus
-          key: fuzz-nightly-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: fuzz-nightly-${{ runner.os }}-
+          key: fuzz-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ runner.os }}-
       - name: Install fuzzing toolchain
         run: rustup toolchain install "$(sed -n 's/^toolchain = "\(.*\)"/\1/p' tools/fuzz.toml)" --profile minimal
       - run: cargo xtask fuzz --time 840

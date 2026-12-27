@@ -13,7 +13,7 @@ pub const STEPS: &[(&str, &[&str])] = &[
     ("portability", &[]),
 ];
 
-/// Slow checks added by `cargo xtask ci --full` (and run nightly in CI).
+/// Slow checks added by `cargo xtask ci --full` (and by the `slow-checks` workflow).
 pub const SLOW_STEPS: &[(&str, &[&str])] = &[("kani", &[]), ("fuzz", &["--time", "60"])];
 
 pub fn run(args: &[String]) -> Result {
