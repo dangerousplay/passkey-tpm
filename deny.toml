@@ -6,6 +6,8 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Also for transitive dependencies; the default covers only direct ones.
+unmaintained = "all"
 # Every ignored advisory needs a reason and a tracking issue.
 ignore = []
 

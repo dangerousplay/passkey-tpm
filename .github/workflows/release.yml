@@ -39,7 +39,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libtss2-dev pkg-config swtpm
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.3
+          cosign-release: v3.1.7
       - name: Gate
         run: cargo xtask ci
       - name: Release notes
