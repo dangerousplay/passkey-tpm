@@ -20,7 +20,7 @@ denies unchecked arithmetic.
 
 ## Consequences
 
-- Toolchain pins: Rust 1.98.1 (required by Verus), Verus and `vstd` exact versions, Kani,
+- Toolchain pins: Rust 1.100.1 (required by Verus), Verus and `vstd` exact versions, Kani,
   cargo-fuzz and its nightly. They are bumped together.
 - `vstd` becomes a build dependency, which distributions must package or we must make optional.
 - Go code is frozen and serves only as a behavioural reference.
