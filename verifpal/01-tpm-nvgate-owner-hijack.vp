@@ -1,0 +1,106 @@
+// passkey-tpm AAA Model 01: Empty-Owner NV Gate Undefine/Redefine Hijack (Threat Model T1)
+//
+// Source anchors:
+//   - docs/threat-model.md:26          T1 = local user in `tss` group; claimed unable to use credentials
+//   - crates/tpm/src/nvgate.rs:52-64   NvPublic omits TPMA_NV_POLICY_DELETE; Name = H(index, attrs)
+//   - crates/tpm/src/nvgate.rs:94,239  Provision::Owner with empty Owner auth (AuthSession::Password)
+//   - crates/tpm/src/policy.rs:107-138 branch = PolicySecret(Name, SHA-256(tag_uv || rpIdHash))
+//   - crates/tpm/src/credential.rs:76  CredBlobs created under shared SRK 0x81000001 with empty auth
+//
+// Adversary T1: local user in `tss` group with direct access to /dev/tpmrm0 (active attacker able
+// to issue TPM2 commands to Tpm) and knowledge of non-resident CredBlobs (public in credentialId).
+// Contrast (expected result code: a1a0 across all session depths s >= 1):
+//   - Vulnerable construction (current code): policy_auth_vuln authentication FAILS (a1)
+//   - Fixed construction (TPMA_NV_POLICY_DELETE + admin key in NV Name): policy_auth_fixed PASSES (a0)
+
+attacker[active]
+
+principal Broker[
+    knows public nv_index
+    knows public nv_attrs
+    knows public owner_empty_pw
+    knows public tag_uv
+    knows public rp_target
+    knows private uv_auth_vuln
+    knows private uv_auth_fixed
+    knows private sk_admin_del
+    generates salt_v
+    generates salt_f
+
+    pk_admin_del = PUBKEY(sk_admin_del)
+
+    nv_name_vuln = HASH(nv_index, nv_attrs)
+    policy_ref = HASH(tag_uv, rp_target)
+    cred_policy_vuln = HASH(nv_name_vuln, policy_ref)
+
+    nv_name_fixed = HASH(nv_index, nv_attrs, pk_admin_del)
+    cred_policy_fixed = HASH(nv_name_fixed, policy_ref)
+]
+
+principal Tpm[
+    knows public nv_index
+    knows public owner_empty_pw
+    knows public tag_uv
+    knows public rp_target
+    generates sk_srk
+    generates sk_cred_vuln
+    generates sk_cred_fixed
+    generates nonce_tpm
+    pk_srk = PUBKEY(sk_srk)
+    pk_cred_vuln = PUBKEY(sk_cred_vuln)
+    pk_cred_fixed = PUBKEY(sk_cred_fixed)
+]
+
+// 1. Initial provisioning (intact at user setup; public areas readable via NV_ReadPublic / credId):
+Tpm -> Broker: [pk_srk], [pk_cred_vuln], [pk_cred_fixed], nonce_tpm
+Broker -> Tpm: [cred_policy_vuln], [pk_admin_del], [cred_policy_fixed]
+
+principal Broker[
+    // Vulnerable NV gate rotation/define authorized only by empty Owner auth; new auth encrypted to SRK:
+    nv_pub_wire = HASH(nv_index, nv_attrs)
+    undef_auth_vuln = MAC(owner_empty_pw, HASH(nv_index, nonce_tpm))
+    enc_salt_v = PKE_ENC(pk_srk, salt_v)
+    enc_uv_vuln = ENC(HASH(salt_v), uv_auth_vuln)
+    policy_auth_vuln = MAC(uv_auth_vuln, HASH(nonce_tpm, policy_ref))
+
+    // Fixed NV gate / atomic gate-auth rotation authorized by sk_admin_del bound into Name & new auth:
+    enc_salt_f = PKE_ENC(pk_srk, salt_f)
+    enc_uv_fixed = ENC(HASH(salt_f), uv_auth_fixed)
+    undef_sig_fixed = SIGN(sk_admin_del, HASH(nv_index, nonce_tpm, enc_salt_f, enc_uv_fixed))
+    policy_auth_fixed = MAC(uv_auth_fixed, HASH(nonce_tpm, policy_ref))
+]
+
+// 2. Runtime /dev/tpmrm0 command interface shared with local `tss` user T1:
+Broker -> Tpm: nv_pub_wire, undef_auth_vuln, enc_salt_v, enc_uv_vuln, policy_auth_vuln
+Broker -> Tpm: undef_sig_fixed, enc_salt_f, enc_uv_fixed, policy_auth_fixed
+
+principal Tpm[
+    p_ref = HASH(tag_uv, rp_target)
+
+    // Vulnerable NV UndefineSpace(Owner, "") + DefineSpace + PolicySecret + Sign path:
+    _ = ASSERT(MAC(owner_empty_pw, HASH(nv_index, nonce_tpm)), undef_auth_vuln)?
+    dec_salt_v = PKE_DEC(sk_srk, enc_salt_v)
+    installed_uv_vuln = DEC(HASH(dec_salt_v), enc_uv_vuln)
+    _ = ASSERT(HASH(nv_pub_wire, p_ref), cred_policy_vuln)?
+    _ = ASSERT(MAC(installed_uv_vuln, HASH(nonce_tpm, p_ref)), policy_auth_vuln)?
+    sig_vuln = SIGN(sk_cred_vuln, HASH(rp_target, nonce_tpm))
+
+    // Fixed atomic gate-auth rotation + PolicySecret + Sign path:
+    _ = SIGNVERIF(pk_admin_del, HASH(nv_index, nonce_tpm, enc_salt_f, enc_uv_fixed), undef_sig_fixed)?
+    dec_salt_f = PKE_DEC(sk_srk, enc_salt_f)
+    installed_uv_fixed = DEC(HASH(dec_salt_f), enc_uv_fixed)
+    active_name_fixed = HASH(nv_index, nv_attrs, pk_admin_del)
+    _ = ASSERT(HASH(active_name_fixed, p_ref), cred_policy_fixed)?
+    _ = ASSERT(MAC(installed_uv_fixed, HASH(nonce_tpm, p_ref)), policy_auth_fixed)?
+    sig_fixed = SIGN(sk_cred_fixed, HASH(rp_target, nonce_tpm))
+]
+
+queries[
+    // Expected FAIL (a1): T1 redefines NV gate with attacker secret using empty Owner auth
+    // and satisfies TPM2_PolicySecret for Tpm's fresh nonce_tpm without Broker!
+    authentication? Broker -> Tpm: policy_auth_vuln
+
+    // Expected PASS (a0): With TPMA_NV_POLICY_DELETE + admin key bound in NV Name, T1 cannot
+    // undefine/redefine the gate or satisfy PolicySecret without Broker.
+    authentication? Broker -> Tpm: policy_auth_fixed
+]

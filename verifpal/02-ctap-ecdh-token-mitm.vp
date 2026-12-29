@@ -1,0 +1,93 @@
+// passkey-tpm AAA Model 02: Unauthenticated CTAP2 getKeyAgreement ECDH MITM (Threat Model T2)
+//
+// Source anchors:
+//   - crates/core/src/pin_protocol.rs:130-165,225-240  Unauthenticated ephemeral P-256 ECDH + HKDF
+//   - crates/core/src/token.rs:21                      pinUvAuthToken valid 10 min without re-touch
+//   - packaging/udev/70-passkey-tpm-uhid.rules:6       /dev/uhid TAG+="uaccess" in user session
+//   - crates/uvd/src/lib.rs:295-300                    fprintd verify-match gated on unique bus owner
+//
+// Adversary T2: same-UID malware in the user session (active MITM on /dev/uhid <-> D-Bus relay
+// between Wayland Browser and Broker, while Fprintd <-> Broker is guarded by system D-Bus + Polkit).
+// Contrast (expected result code: c1c1c0c0 across all session depths):
+//   - Unauthenticated CTAPHID getKeyAgreement: confidentiality of pin_hash & uv_token FAILS (c1, c1)
+//   - Attested/portal-guarded Broker keyAgreement (M4 fix): confidentiality PASSES (c0, c0)
+
+attacker[active]
+
+principal Fprintd[
+    knows public uid_alice
+    generates fresh_finger_match
+    verify_match_event = HASH(uid_alice, fresh_finger_match)
+]
+
+principal Broker[
+    knows public info_aes
+    knows public info_hmac
+    knows public zero_salt
+    generates sk_ka_unauth
+    generates sk_ka_attested
+    generates uv_token_unauth
+    generates uv_token_attested
+    pk_ka_unauth = PUBKEY(sk_ka_unauth)
+    pk_ka_attested = PUBKEY(sk_ka_attested)
+]
+
+principal Browser[
+    knows public info_aes
+    knows public info_hmac
+    knows public zero_salt
+    knows private pin_hash_unauth
+    knows private pin_hash_attested
+    generates sk_plat_unauth
+    generates sk_plat_attested
+    pk_plat_unauth = PUBKEY(sk_plat_unauth)
+    pk_plat_attested = PUBKEY(sk_plat_attested)
+]
+
+// 1a. Current CTAPHID flow: Broker's ephemeral ECDH COSE_Key crosses untrusted user-session agent unguarded
+Broker -> Browser: pk_ka_unauth
+// 1b. Contrast (M4 portal / attested keyAgreement): Broker's ECDH key is integrity-bound to trusted UI
+Broker -> Browser: [pk_ka_attested]
+
+principal Browser[
+    z_unauth = DH_KEX(pk_ka_unauth, sk_plat_unauth)
+    k_aes_unauth = HKDF(zero_salt, z_unauth, info_aes)
+    k_mac_unauth = HKDF(zero_salt, z_unauth, info_hmac)
+    pin_enc_unauth = ENC(k_aes_unauth, pin_hash_unauth)
+    pin_auth_unauth = MAC(k_mac_unauth, pin_enc_unauth)
+
+    z_attested = DH_KEX(pk_ka_attested, sk_plat_attested)
+    k_aes_attested = HKDF(zero_salt, z_attested, info_aes)
+    k_mac_attested = HKDF(zero_salt, z_attested, info_hmac)
+    pin_enc_attested = ENC(k_aes_attested, pin_hash_attested)
+    pin_auth_attested = MAC(k_mac_attested, pin_enc_attested)
+]
+
+Browser -> Broker: pk_plat_unauth, pin_enc_unauth, pin_auth_unauth
+Browser -> Broker: [pk_plat_attested], pin_enc_attested, pin_auth_attested
+Fprintd -> Broker: [verify_match_event]
+
+principal Broker[
+    zb_unauth = DH_KEX(pk_plat_unauth, sk_ka_unauth)
+    kb_aes_unauth = HKDF(zero_salt, zb_unauth, info_aes)
+    kb_mac_unauth = HKDF(zero_salt, zb_unauth, info_hmac)
+    _ = ASSERT(MAC(kb_mac_unauth, pin_enc_unauth), pin_auth_unauth)?
+    _ = DEC(kb_aes_unauth, pin_enc_unauth)
+    tok_enc_unauth = ENC(kb_aes_unauth, uv_token_unauth)
+
+    zb_attested = DH_KEX(pk_plat_attested, sk_ka_attested)
+    kb_aes_attested = HKDF(zero_salt, zb_attested, info_aes)
+    kb_mac_attested = HKDF(zero_salt, zb_attested, info_hmac)
+    _ = ASSERT(MAC(kb_mac_attested, pin_enc_attested), pin_auth_attested)?
+    _ = DEC(kb_aes_attested, pin_enc_attested)
+    tok_enc_attested = ENC(kb_aes_attested, uv_token_attested)
+]
+
+Broker -> Browser: tok_enc_unauth, tok_enc_attested
+
+queries[
+    confidentiality? pin_hash_unauth
+    confidentiality? uv_token_unauth
+    confidentiality? pin_hash_attested
+    confidentiality? uv_token_attested
+]

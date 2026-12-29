@@ -1,0 +1,88 @@
+// passkey-tpm AAA Model 04: Relying-Party policyRef & WithUV/WithoutUV Domain Separation (Threat Model T4)
+//
+// Source anchors:
+//   - crates/tpm/src/policy.rs:107-113  policyRef = SHA-256(tag_gate || rpIdHash), tag_uv != tag_up
+//   - crates/tpm/src/policy.rs:142-149  HmacWithUv -> [Uv], HmacWithoutUv -> [Up], UvRequired -> [Uv]
+//   - crates/tpm/src/credtag.rs:16-22   credId MAC = HMAC(cred_mac_key, "passkey-tpm/v1/credid" || rpIdHash || body)
+//
+// Models stateless non-resident credential minting (`BrokerMint`) and assertion (`BrokerAssert`).
+// An active network / malicious-RP adversary (T4, `attacker[active]`) holds credential IDs, can
+// inject arbitrary cross-RP `rpIdHash` values (e.g. `HASH(rp_evil)`) and PRF salts (`salt_up`) on
+// the UP-only assertion path, and observes WithUV assertions for `HonestRp`.
+// Proves T4 cannot extract `cred_random_with_uv` or `prf_with_uv`, nor forge `sig_honest`.
+// Expected result code: c0c0a0 across all session depths.
+
+attacker[active]
+
+principal BrokerMint[
+    knows public tag_uv
+    knows public tag_credid
+    knows public rp_honest
+    knows public rp_evil
+    knows private cred_mac_key
+    knows private sk_cred_rp_honest
+    pk_cred_rp_honest = PUBKEY(sk_cred_rp_honest)
+    rp_hash_mint = HASH(rp_honest)
+
+    cred_body = HASH(pk_cred_rp_honest, tag_uv)
+    cred_tag = MAC(cred_mac_key, HASH(tag_credid, rp_hash_mint, cred_body))
+]
+
+principal BrokerAssert[
+    knows public tag_uv
+    knows public tag_up
+    knows public tag_credid
+    knows public rp_honest
+    knows public rp_evil
+    knows private cred_mac_key
+    knows private uv_gate_secret
+    knows private up_gate_secret
+    knows private cred_random_with_uv
+    knows private cred_random_without_uv
+    knows private sk_cred_rp_honest
+]
+
+principal HonestRp[
+    knows public rp_honest
+    knows public rp_evil
+    generates salt_up
+    generates challenge_honest
+    rp_hash_up = HASH(rp_honest)
+]
+
+// 1. Registration mints stateless non-resident credential ID (body + credtag MAC bound to rpIdHash):
+BrokerMint -> HonestRp: [pk_cred_rp_honest], cred_body, cred_tag
+
+// 2. UP-only (HmacWithoutUv) assertion path — active attacker T4 can mutate rp_hash_up or salt_up:
+HonestRp -> BrokerAssert: rp_hash_up, cred_body, cred_tag, salt_up
+
+principal BrokerAssert[
+    _ = ASSERT(MAC(cred_mac_key, HASH(tag_credid, rp_hash_up, cred_body)), cred_tag)?
+    up_policy_ref = HASH(tag_up, rp_hash_up)
+    prf_without_uv = MAC(cred_random_without_uv, HASH(up_policy_ref, salt_up))
+]
+
+BrokerAssert -> HonestRp: prf_without_uv
+
+// 3. UV-required + HmacWithUv assertion path:
+HonestRp -> BrokerAssert: challenge_honest
+
+principal BrokerAssert[
+    rp_hash_uv = HASH(rp_honest)
+    uv_policy_ref = HASH(tag_uv, rp_hash_uv)
+    sig_honest = SIGN(sk_cred_rp_honest, HASH(rp_hash_uv, challenge_honest))
+    prf_with_uv = MAC(cred_random_with_uv, HASH(uv_policy_ref, challenge_honest))
+    enc_prf_with_uv = ENC(HASH(uv_gate_secret), prf_with_uv)
+]
+
+BrokerAssert -> HonestRp: sig_honest, enc_prf_with_uv
+
+principal HonestRp[
+    _ = SIGNVERIF(pk_cred_rp_honest, HASH(HASH(rp_honest), challenge_honest), sig_honest)?
+]
+
+queries[
+    confidentiality? cred_random_with_uv
+    confidentiality? prf_with_uv
+    authentication? BrokerAssert -> HonestRp: sig_honest
+]
