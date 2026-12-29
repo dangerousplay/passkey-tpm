@@ -1,6 +1,6 @@
 # Pinned to the toolchain required by the pinned Verus release (tools/verus.toml).
 [toolchain]
-channel = "1.98.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 # FreeBSD: compile check of the portable crates (`cargo xtask portability`, AD-015).
 targets = ["x86_64-unknown-freebsd"]

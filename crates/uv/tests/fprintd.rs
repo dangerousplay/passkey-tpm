@@ -382,19 +382,14 @@ struct ActivatableFprintd {
 
 impl ActivatableFprintd {
     fn new() -> Self {
-        // Test binaries live in target/<profile>/deps, examples in target/<profile>/examples.
+        // Cargo puts examples in target/<profile>/examples. Test binaries are somewhere below
+        // target/<profile>, how deep depends on the Cargo version.
         let exe = std::env::current_exe().unwrap();
         let mock = exe
-            .parent()
-            .and_then(Path::parent)
-            .unwrap()
-            .join("examples")
-            .join("mock-fprintd");
-        assert!(
-            mock.exists(),
-            "{} missing: run the workspace tests so cargo builds the example",
-            mock.display()
-        );
+            .ancestors()
+            .map(|dir| dir.join("examples").join("mock-fprintd"))
+            .find(|mock| mock.exists())
+            .expect("mock-fprintd missing: run the workspace tests so cargo builds the example");
         let dir = temp_path("services");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(
